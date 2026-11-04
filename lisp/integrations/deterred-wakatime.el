@@ -556,7 +556,7 @@ Call CALLBACK with the results."
       :parser 'json-read
       :params `(,@params)
       :encoding 'utf-8
-      :timeout 15
+      :timeout 30
       :success (cl-function
                 (lambda (&key data &allow-other-keys)
                   (funcall callback data)))
@@ -633,7 +633,7 @@ Call CALLBACK when done."
             (message "Fetching done"))
         (message "Fetching WakaTime heartbeats on %s" date)
         (deterred-utils-rate-limit
-         0.3
+         1
          (lambda (next-callback)
            (deterred-wakatime--api-get-heartbeats
             date
