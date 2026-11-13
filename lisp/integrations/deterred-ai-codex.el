@@ -28,7 +28,7 @@
 (require 'seq)
 (require 'subr-x)
 
-(defconst deterred-ai-codex-parser-version "3"
+(defconst deterred-ai-codex-parser-version "4"
   "Version of the persisted Codex parser state and output semantics.")
 
 (defconst deterred-ai-codex-api-version 1
@@ -475,8 +475,9 @@ JSON-serializable alists, lists, strings, numbers, booleans, and nil.
 An incomplete final line is retained for the next call.  A fully parsed
 replayed subagent without its first trigger marker is rejected unless
 ALLOW-INCOMPLETE-SOURCE is non-nil.  Direct auxiliary subagents such as
-Codex guardians have no copied history or trigger marker and are active
-from their first record.
+Codex guardians need no trigger marker.  If they start with compacted
+parent history, usage begins at their first `task_started' event; earlier
+token snapshots establish only the cumulative baseline.
 
 When `deterred-ai-codex-progress-callback' is non-nil, call it at the
 initial offset and after each input chunk, including chunks ending
@@ -535,6 +536,9 @@ inside a very large JSON record."
            (activation-seen
             (and (deterred-ai-codex--state-value
                   'activation-seen prior-state) t))
+           (awaiting-task-start
+            (and (deterred-ai-codex--state-value
+                  'awaiting-task-start prior-state) t))
            (previous-total
             (deterred-ai-codex--state-value 'previous-total prior-state))
            (current-turn-id
@@ -780,7 +784,8 @@ inside a very large JSON record."
                                parent-session-id parent
                                ;; thread_spawn/forked rollouts begin with
                                ;; copied parent history.  Direct auxiliary
-                               ;; subagents (for example guardians) do not.
+                               ;; subagents can instead start with a compacted
+                               ;; snapshot, detected below.
                                active (not replayed)
                                activation-seen (not replayed)))
                        (when-let* ((cwd (deterred-ai-codex--non-empty-string
@@ -795,6 +800,15 @@ inside a very large JSON record."
                        (when-let* ((model
                                     (deterred-ai-codex--extract-model payload)))
                          (setq current-model model)))))
+                  ((equal type "compacted")
+                   ;; A direct subagent can inherit compacted parent history
+                   ;; and its cumulative token snapshot before any local task.
+                   ;; Wait for task_started so neither that usage nor an empty
+                   ;; row for the inherited context is attributed to the child.
+                   ;; Compaction during a local turn must not deactivate it.
+                   (when (and subagent active
+                              (null current-turn-id) (null previous-total))
+                     (setq active nil awaiting-task-start t)))
                   ((equal type "turn_context")
                    (when (deterred-ai-codex--alist-object-p payload)
                      (when-let* ((turn-id
@@ -843,7 +857,9 @@ inside a very large JSON record."
                             (deterred-ai-codex--error
                              path line-no record-byte-offset
                              "task_started has no turn ID"))
-                          (switch-turn turn-id timestamp)))
+                          (switch-turn turn-id timestamp)
+                          (when awaiting-task-start
+                            (setq active t awaiting-task-start nil))))
                        ((or "task_complete" "turn_aborted")
                         (when active
                           (let ((turn-id
@@ -1035,6 +1051,7 @@ inside a very large JSON record."
              (session-meta-seen . ,session-meta-seen)
              (active . ,active)
              (activation-seen . ,activation-seen)
+             (awaiting-task-start . ,awaiting-task-start)
              (previous-total . ,previous-total)
              (current-turn-id . ,current-turn-id)
              (current-turn-timestamp . ,current-turn-timestamp)
