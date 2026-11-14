@@ -222,6 +222,8 @@ daily AS (
     (hours-by-category (name . "Clocked hours by category"))
     (free-weekends-per-month (name . "Free wekends per month"))
     (free-weekends-per-quarter (name . "Free wekends per quarter"))
+    (days-clocked-2am-7am-per-year
+     (name . "Days with time clocked between 2am and 7am per year"))
     (top-headlines (name . "Top headlines"))
     (numbers-data (name . "Numerical data"))))
 
@@ -321,6 +323,20 @@ ORDER BY month ASC"))
 FROM daily
 GROUP BY quarter
 ORDER BY quarter ASC"))
+    ;; Count positive overlap with [02:00, 07:00) once per local day.
+    (days-clocked-2am-7am-per-year
+     . ,(deterred-dashboard-org-clock--select
+         db params
+         "SELECT
+  substr(days.day, 1, 4) year,
+  COUNT(DISTINCT clock_days.day) days
+FROM days
+LEFT JOIN clock_days
+  ON clock_days.day = days.day
+ AND clock_days.start_timestamp < unixepoch(days.day, '+7 hours', 'utc')
+ AND clock_days.end_timestamp > unixepoch(days.day, '+2 hours', 'utc')
+GROUP BY substr(days.day, 1, 4)
+ORDER BY year ASC"))
     (top-headlines
      . ,(deterred-dashboard-org-clock--select
          db params
@@ -403,7 +419,7 @@ images = []
 
 def add_bar(dataset, x_column, y_column, title, xlabel, ylabel,
             *, stacked=False, horizontal=False, legend=False,
-            legend_labels=None, value_format=None):
+            legend_labels=None, value_format=None, integer_y=False):
     df = pd.DataFrame(data[dataset]['data'])
     if df.empty:
         images.append(None)
@@ -421,6 +437,9 @@ def add_bar(dataset, x_column, y_column, title, xlabel, ylabel,
     ax.set_title(title)
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
+    if integer_y:
+        ax.set_ylim(bottom=0, top=max(1, ax.get_ylim()[1]))
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
     if legend_labels is not None:
         ax.legend(legend_labels)
 
@@ -509,6 +528,16 @@ add_bar(
     legend=True,
     legend_labels=['Free (< 30 min)', 'Clocked (30+ min)'])
 
+add_bar(
+    'days-clocked-2am-7am-per-year',
+    'year',
+    'days',
+    'Days with time clocked between 2am and 7am per year',
+    'Year',
+    'Days',
+    value_format='%.0f',
+    integer_y=True)
+
 print(json.dumps(images))"
    :input data
    :on-success
@@ -538,6 +567,12 @@ print(json.dumps(images))"
      (when (elt images 5)
        (insert (deterred-format (f-h3 "Free wekends per quarter") "\n"))
        (deterred-dashboard-print-images-base64 (elt images 5))
+       (insert "\n"))
+     (when (elt images 6)
+       (insert
+        (deterred-format
+         (f-h3 "Days with time clocked between 2am and 7am per year") "\n"))
+       (deterred-dashboard-print-images-base64 (elt images 6))
        (insert "\n"))))
   (insert
    (deterred-format (f-h2 "Top headlines") "\n")
