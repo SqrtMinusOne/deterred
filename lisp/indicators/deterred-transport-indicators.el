@@ -1,0 +1,85 @@
+;;; deterred-transport-indicators.el --- Transport indicators -*- lexical-binding: t -*-
+
+;; Copyright (C) 2026 Korytov Pavel
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Imported Podorozhnik and Yandex Taxi records describe trips and known
+;; ruble fares, not trip duration or distance.  Historical location offsets
+;; determine their time of day, as in the Transport dashboard.
+;; Weekly trip rates include inactive dates and equal seven times the
+;; daily rate over the selected or inferred calendar range.
+
+;;; Code:
+
+(require 'deterred-indicator-data)
+(require 'deterred-locations)
+
+(defun deterred-transport-indicators--rows (start end sources modes routes)
+  "Return trips selected by START, END, SOURCES, MODES and ROUTES.
+Each row is (TIMESTAMP TRANSPORT COST).  COST is a ruble amount or
+nil when unknown.  Empty filter lists select all values."
+  (let ((where (deterred-indicator-data--where
+                start end "timestamp"
+                (list (cons "source" sources) (cons "transport" modes)
+                      (cons "route" routes)))))
+    (sqlite-select
+     (deterred-db--init)
+     (concat "SELECT timestamp, transport, cost FROM transport_trips WHERE 1 = 1"
+             (car where) " ORDER BY timestamp") (cdr where))))
+
+(defmacro deterred-transport-indicators--define (name title stacked &rest body)
+  "Define Transport indicator NAME with TITLE and filtered BODY.
+When STACKED is non-nil, add a Top N parameter."
+  (declare (indent 3))
+  `(deterred-indicator-define ,name :title ,title :group "Transport"
+     :params
+     ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
+      (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
+      (deterred-indicator-param-completing-read-multiple
+       :key transport-sources :name "Transport sources"
+       :options (eval (deterred-indicator-data--options "SELECT DISTINCT source FROM transport_trips ORDER BY source")))
+      (deterred-indicator-param-completing-read-multiple
+       :key transport-modes :name "Transport modes"
+       :options (eval (deterred-indicator-data--options "SELECT DISTINCT transport FROM transport_trips ORDER BY transport")))
+      (deterred-indicator-param-completing-read-multiple
+       :key transport-routes :name "Routes"
+       :options (eval (deterred-indicator-data--options "SELECT DISTINCT route FROM transport_trips ORDER BY route")))
+      ,@(when stacked '((deterred-indicator-param-number :key transport-top :name "Top N"))))
+     :body (let ((rows (deterred-transport-indicators--rows
+                       start-date end-date transport-sources transport-modes transport-routes)))
+             ,@body)))
+
+(deterred-transport-indicators--define transport-trips "Trips" nil
+  (deterred-indicator-data--bar (length rows)))
+
+(deterred-transport-indicators--define transport-weekly-trips "Average weekly trips" nil
+  (deterred-indicator-data--average (length rows) start-date end-date (mapcar #'car rows) 7))
+
+(deterred-transport-indicators--define transport-cost "Transport cost (RUB)" nil
+  (let ((costs (delq nil (mapcar #'caddr rows))))
+    (deterred-indicator-data--bar (when costs (apply #'+ costs)))))
+
+(deterred-transport-indicators--define transport-average-fare "Average fare (RUB)" nil
+  (let ((costs (delq nil (mapcar #'caddr rows))))
+    (deterred-indicator-data--bar (when costs (/ (apply #'+ costs) (float (length costs)))))))
+
+(deterred-transport-indicators--define transport-modes "Trips by transport" t
+  (deterred-indicator-data--stack (mapcar (lambda (row) (list (cadr row) 1)) rows) transport-top))
+
+(deterred-transport-indicators--define transport-cost-by-mode "Cost by transport (RUB)" t
+  (let ((known (cl-loop for row in rows when (numberp (caddr row))
+                        collect (list (cadr row) (caddr row)))))
+    (if known (deterred-indicator-data--stack known transport-top)
+      (deterred-indicator-data--bar nil))))
+
+(deterred-transport-indicators--define transport-profile "Trips per interval" nil
+  (let ((db (deterred-db--init)))
+    (deterred-indicator-data--event-timeline
+     (mapcar (lambda (row)
+               (list (car row) (deterred-locations-offset-at (car row) nil db))) rows)
+     nil nil)))
+
+(provide 'deterred-transport-indicators)
+;;; deterred-transport-indicators.el ends here

@@ -387,7 +387,10 @@ SIZE is the size of field."
      (deterred-format
       "=> "
       (f-ace (if timestamp
-                 (format-time-string deterred-dispatcher-date-time-format timestamp)
+                 (format-time-string
+                  (or (bound-and-true-p deterred-dispatcher-date-time-format)
+                      "%A, %Y-%m-%d %H:%M")
+                  timestamp)
                "(no date)")
              'deterred-faces-date)))))
 
@@ -395,7 +398,6 @@ SIZE is the size of field."
     (&key name key (size 20) kind display-date
           (place deterred-dashboard-default-params-place))
   "A widget to edit a date like `org-read-date'.
-
 
 NAME is the displayed name, KEY is the key in PLACE, which is
 `deterred-dashboard-params' by default.  The stored value is either a
@@ -476,10 +478,20 @@ If OPTIONS is an alist, return the value corresponding to SELECTED."
    ((stringp (car options)) selected)
    ((and (consp options)
          (symbolp (caar options)))
-    (alist-get selected options))
+    (alist-get (if (stringp selected) (intern-soft selected) selected) options))
    ((and (consp options)
          (stringp (caar options)))
     (alist-get selected options nil nil #'equal))))
+
+(defun deterred-dashboard--completing-read-label (value options)
+  "Return the display label for stored VALUE in OPTIONS.
+
+OPTIONS is a list of symbols or strings, or an alist of labels and
+stored values.  Return a string, or nil if VALUE is nil."
+  (when value
+    (format "%s" (if (consp (car options))
+                     (or (car (rassoc value options)) value)
+                   value))))
 
 (defun deterred-dashboard--widget-render-option (widget value)
   "Render VALUE after WIDGET."
@@ -534,7 +546,8 @@ PROMPT is passed to `completing-read'."
               ,name)))
        (insert " ")
        (deterred-dashboard--widget-render-option
-        widget (alist-get ,key ,place)))))
+        widget (deterred-dashboard--completing-read-label
+                (alist-get ,key ,place) ,options)))))
 
 (cl-defmacro deterred-dashboard-widget-completing-read-multiple
     (&key name key options (prompt "Select: ") (separator ";")
@@ -563,7 +576,11 @@ PROMPT is passed to `completing-read', SEPARATOR is bound to
                                   ,prompt ,options nil nil
                                   (when current-prefix-arg
                                     (string-join
-                                     (alist-get ,key ,place)
+                                     (mapcar
+                                      (lambda (value)
+                                        (deterred-dashboard--completing-read-label
+                                         value ,options))
+                                      (alist-get ,key ,place))
                                      crm-separator))))
                        (value (deterred-dashboard--process-completing-read
                                selected ,options)))
@@ -573,7 +590,10 @@ PROMPT is passed to `completing-read', SEPARATOR is bound to
               ,name)))
        (insert " ")
        (deterred-dashboard--widget-render-option
-        widget (alist-get ,key ,place)))))
+        widget (mapcar
+                (lambda (value)
+                  (deterred-dashboard--completing-read-label value ,options))
+                (alist-get ,key ,place))))))
 
 (defun deterred-dashboard--print-error (desc err output)
   "Format an error for dashboard.

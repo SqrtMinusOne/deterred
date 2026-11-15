@@ -41,6 +41,7 @@
 (require 'deterred-db)
 (require 'deterred-backup)
 (require 'deterred-dashboard)
+(require 'deterred-indicator)
 (require 'deterred-dispatcher)
 (require 'deterred-source)
 (require 'deterred-export)
@@ -87,6 +88,26 @@
 (require 'deterred-dashboard-social-media)
 (require 'deterred-dashboard-transport)
 (require 'deterred-dashboard-wakatime)
+
+;; Indicators (also support the source checkout's subdirectory).
+(require 'deterred-activitywatch-indicators)
+(require 'deterred-ai-indicators)
+(require 'deterred-digikam-indicators)
+(require 'deterred-fit-indicators)
+(require 'deterred-google-health-indicators)
+(require 'deterred-habits-indicators)
+(require 'deterred-hledger-indicators)
+(require 'deterred-locations-indicators)
+(require 'deterred-messengers-indicators)
+(require 'deterred-mpd-indicators)
+(require 'deterred-org-clock-indicators)
+(require 'deterred-org-journal-tags-indicators)
+(require 'deterred-org-roam-indicators)
+(require 'deterred-podcasts-indicators)
+(require 'deterred-read-it-later-indicators)
+(require 'deterred-social-indicators)
+(require 'deterred-transport-indicators)
+(require 'deterred-wakatime-indicators)
 
 (setq deterred-dashboards
       (list

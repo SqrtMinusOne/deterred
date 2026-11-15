@@ -587,6 +587,11 @@ DB is the SQLite connection object."
   (insert " ")
   (widget-create 'push-button
                  :notify (lambda (&rest _)
+                           (call-interactively #'deterred-indicator-query))
+                 "[Indicators]")
+  (insert " ")
+  (widget-create 'push-button
+                 :notify (lambda (&rest _)
                            (deterred-backup))
                  (propertize "[Backup]" 'face
                              (when (deterred-backups-need-p) 'bold))))

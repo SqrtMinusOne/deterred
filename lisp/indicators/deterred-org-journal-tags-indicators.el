@@ -1,0 +1,81 @@
+;;; deterred-org-journal-tags-indicators.el --- Journal indicators -*- lexical-binding: t -*-
+
+;; Copyright (C) 2026 Korytov Pavel
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Match any selected tag without duplicating records.  Size is the stored
+;; Org character span, including markup.  Hour-of-day counts retain the
+;; dashboard's historical location offsets.
+;; Weekly entry rates include inactive dates in the selected or inferred range.
+
+;;; Code:
+
+(require 'deterred-indicator-data)
+(require 'deterred-locations)
+
+(defun deterred-org-journal-tags-indicators--records (start end tags)
+  "Return (TIMESTAMP SIZE) rows matching START, END and any of TAGS.
+
+START and END are optional inclusive Unix timestamps.  Empty TAGS
+selects all journal records, including records without tags."
+  (let ((where (deterred-indicator-data--where start end "r.timestamp" nil)))
+    (sqlite-select
+     (deterred-db--init)
+     (concat
+      "SELECT r.timestamp, r.size FROM org_journal_record r WHERE 1 = 1"
+      (car where)
+      (when tags
+        (concat " AND EXISTS (SELECT 1 FROM org_journal_record_tag rt
+                 JOIN org_journal_tag t ON t.id = rt.tag_id
+                 WHERE rt.record_id = r.id"
+                (deterred-indicator-data--in "t.name" tags) ")")))
+     (append (cdr where) tags))))
+
+(defun deterred-org-journal-tags-indicators--profile (rows)
+  "Return a timeline of journal ROWS using historical clock offsets.
+
+ROWS contains (TIMESTAMP SIZE) pairs.  Return a `timeline' result with
+one-second count buckets and `:aggregate' `sum'.  Missing location
+history signals the same error as the journal dashboard."
+  (let ((db (deterred-db--init)))
+    (deterred-indicator-data--event-timeline
+     (mapcar (lambda (row)
+               (list (car row) (deterred-locations-offset-at (car row) nil db)))
+             rows)
+     nil nil)))
+
+(defmacro deterred-org-journal-tags-indicators--define (name title body)
+  "Define journal indicator NAME with TITLE and BODY."
+  (declare (indent 2))
+  `(deterred-indicator-define ,name
+     :title ,title :group "Org Journal Tags"
+     :params
+     ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
+      (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
+      (deterred-indicator-param-completing-read-multiple
+       :key org-journal-tags :name "Journal tags"
+       :options (eval (deterred-indicator-data--options
+                      "SELECT DISTINCT name FROM org_journal_tag ORDER BY name"))))
+     :body (let ((rows (deterred-org-journal-tags-indicators--records
+                       start-date end-date org-journal-tags))) ,body)))
+
+(deterred-org-journal-tags-indicators--define org-journal-entries "Journal entries"
+  (deterred-indicator-data--bar (length rows)))
+
+(deterred-org-journal-tags-indicators--define org-journal-weekly-entries "Average weekly entries"
+  (deterred-indicator-data--average (length rows) start-date end-date (mapcar #'car rows) 7))
+
+(deterred-org-journal-tags-indicators--define org-journal-characters "Journal text size (characters)"
+  (deterred-indicator-data--bar (apply #'+ (mapcar #'cadr rows))))
+
+(deterred-org-journal-tags-indicators--define org-journal-average-size "Average entry size (characters)"
+  (deterred-indicator-data--bar
+   (when rows (/ (float (apply #'+ (mapcar #'cadr rows))) (length rows)))))
+
+(deterred-org-journal-tags-indicators--define org-journal-profile "Entries per interval"
+  (deterred-org-journal-tags-indicators--profile rows))
+
+(provide 'deterred-org-journal-tags-indicators)
+;;; deterred-org-journal-tags-indicators.el ends here

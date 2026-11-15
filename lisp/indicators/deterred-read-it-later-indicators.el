@@ -1,0 +1,91 @@
+;;; deterred-read-it-later-indicators.el --- Read-it-later indicators -*- lexical-binding: t -*-
+
+;; Copyright (C) 2026 Korytov Pavel
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Only archived articles are imported.  Wallabag uses archive timestamps;
+;; Readeck uses bookmark update timestamps, which are a proxy for reading.
+;; Languages belong to hosts, not individual articles.  Loading this file
+;; only registers indicator definitions.
+
+;;; Code:
+
+(require 'deterred-indicator-data)
+
+(defun deterred-read-it-later-indicators--result
+    (kind start end websites providers languages &optional top)
+  "Return read-it-later result KIND for dates and filter selections.
+START and END select stored read/archive timestamps; WEBSITES,
+PROVIDERS and LANGUAGES select hosts, importers and host languages.
+TOP limits breakdowns.  Return an indicator result plist: article
+count, category counts, mean delay in days, or archive-event timeline.
+The `daily-articles' rate divides by every selected or inferred calendar
+date, including dates without archived articles."
+  (deterred-indicator-data--range start end nil)
+  (let* ((dimension (pcase kind
+                      ('website "a.host")
+                      ('language "coalesce(nullif(h.language, ''), 'Unknown')")))
+         (select (cond
+                  (dimension (concat dimension ", count(*)"))
+                  ((eq kind 'delay)
+                   "avg(CASE WHEN a.created_at > 0 AND a.read_at >= a.created_at
+                         THEN (a.read_at - a.created_at) / 86400.0 END)")
+                  ((eq kind 'profile) "a.read_at")
+                  ((eq kind 'daily-articles) "count(*), min(a.read_at), max(a.read_at)")
+                  (t "count(*)")))
+         (rows
+          (deterred-db-select-template
+           (deterred-db--init)
+           (concat "SELECT " select " FROM read_it_later_article a
+                   LEFT JOIN read_it_later_host h ON h.host = a.host
+                   WHERE 1 = 1 [[AND a.read_at >= :start]] [[AND a.read_at <= :end]]
+                   [[AND a.host IN :websites]] [[AND a.provider IN :providers]]
+                   [[AND coalesce(nullif(h.language, ''), 'Unknown') IN :languages]]"
+                   (when dimension (concat " GROUP BY " dimension)))
+           `((:start . ,start) (:end . ,end) (:websites . ,websites)
+             (:providers . ,providers) (:languages . ,languages)))))
+    (cond (dimension (deterred-indicator-data--stack rows top))
+          ((eq kind 'profile)
+           (deterred-indicator-data--event-timeline (mapcar #'car rows) start end))
+          ((eq kind 'daily-articles)
+           (deterred-indicator-data--average (caar rows) start end (delq nil (cdar rows))))
+          (t (deterred-indicator-data--bar (caar rows))))))
+
+(defmacro deterred-read-it-later-indicators--define (name title kind &optional stacked)
+  "Define read-it-later indicator NAME with TITLE and KIND.
+With STACKED, expose the Top N parameter."
+  `(deterred-indicator-define ,name
+     :title ,title :group "Read It Later"
+     :params
+     ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
+      (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
+      (deterred-indicator-param-completing-read-multiple
+       :key read-it-later-websites :name "Websites"
+       :options (eval (deterred-indicator-data--options
+                       "SELECT DISTINCT host FROM read_it_later_article ORDER BY host")))
+      (deterred-indicator-param-completing-read-multiple
+       :key read-it-later-providers :name "Providers"
+       :options (eval (deterred-indicator-data--options
+                       "SELECT DISTINCT provider FROM read_it_later_article WHERE provider IS NOT NULL ORDER BY provider")))
+      (deterred-indicator-param-completing-read-multiple
+       :key read-it-later-languages :name "Host languages"
+       :options (eval (deterred-indicator-data--options
+                       "SELECT DISTINCT coalesce(nullif(h.language, ''), 'Unknown')
+                        FROM read_it_later_article a LEFT JOIN read_it_later_host h ON h.host = a.host ORDER BY 1")))
+      ,@(when stacked
+          '((deterred-indicator-param-number :key read-it-later-top :name "Top N"))))
+     :body (deterred-read-it-later-indicators--result
+            ',kind start-date end-date read-it-later-websites read-it-later-providers
+            read-it-later-languages ,(when stacked 'read-it-later-top))))
+
+(deterred-read-it-later-indicators--define read-it-later-articles "Articles read" articles)
+(deterred-read-it-later-indicators--define read-it-later-daily-articles "Average daily articles archived" daily-articles)
+(deterred-read-it-later-indicators--define read-it-later-websites "Articles by website" website t)
+(deterred-read-it-later-indicators--define read-it-later-languages "Articles by language" language t)
+(deterred-read-it-later-indicators--define read-it-later-delay "Save-to-read delay (days)" delay)
+(deterred-read-it-later-indicators--define read-it-later-profile "Archive events per interval" profile)
+
+(provide 'deterred-read-it-later-indicators)
+;;; deterred-read-it-later-indicators.el ends here
