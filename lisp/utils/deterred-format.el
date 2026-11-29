@@ -148,22 +148,23 @@ E.g. a->b.c[0]."
                'face ',face)))
           ((or (eq item-car 'f-img)
                (eq item-car 'f-img-data))
-           `(let ((img (create-image ,(deterred-format--process-expr-item
-                                       (nth 1 item))
-                                     nil ,(eq item-car 'f-img-data)
-                                     ,@(cddr item))))
-              (apply
-               #'propertize
-               (if (image-type-available-p (image-property img :type))
-                   (propertize "[IMG]" 'display img)
-                 "[IMG]")
-               (button--properties
-                (lambda (&rest _)
-                  (funcall deterred-format-image-open-command
-                           (or (image-property img :actual-path)
-                               ,(deterred-format--process-expr-item
-                                 (nth 1 item)))))
-                nil nil))))
+           `(let* ((img (create-image ,(deterred-format--process-expr-item
+                                        (nth 1 item))
+                                      nil ,(eq item-car 'f-img-data)
+                                      ,@(cddr item)))
+                   (button (apply #'propertize "[IMG]"
+                                  (button--properties
+                                   (lambda (&rest _)
+                                     (funcall deterred-format-image-open-command
+                                              (or (image-property img :actual-path)
+                                                  ,(deterred-format--process-expr-item
+                                                    (nth 1 item)))))
+                                   nil nil))))
+              (if (image-type-available-p (image-property img :type))
+                  ;; The text baseline runs through the image.
+                  (propertize button 'display img
+                              'font-lock-face '(:inherit button :underline nil))
+                button)))
           ((eq item-car 'f-button)
            `(apply #'propertize
                    ,(deterred-format--process-expr-item (nth 1 item))
