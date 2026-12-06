@@ -93,7 +93,9 @@
     (start_timestamp . ,(alist-get 'start_timestamp item))
     (end_timestamp . ,(alist-get 'end_timestamp item))
     (start_lat . ,(alist-get 'start_lat item))
+    (start_lon . ,(alist-get 'start_lon item))
     (end_lat . ,(alist-get 'end_lat item))
+    (end_lon . ,(alist-get 'end_lon item))
     (distance . ,(alist-get 'distance item))
     (average_speed . ,(alist-get 'average_speed item))))
 

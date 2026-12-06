@@ -116,12 +116,17 @@ def decode_value(base_type, raw, architecture):
     return value
 
 
-def first_non_null(records, key):
+def endpoint_position(records):
+    """Return the first recorded latitude and its matching longitude in degrees."""
     for record in records:
-        value = record.get(key)
-        if value is not None:
-            return value
-    return None
+        lat = record.get("position_lat")
+        if lat is not None:
+            lon = record.get("position_long")
+            return (
+                semicircles_to_degrees(lat),
+                semicircles_to_degrees(lon) if lon is not None else None,
+            )
+    return None, None
 
 
 def last_non_null(records, key):
@@ -237,8 +242,8 @@ def parse_fit(path):
     start_record = records[0]
     end_record = records[-1]
 
-    start_lat = first_non_null(records, "position_lat")
-    end_lat = last_non_null(records, "position_lat")
+    start_lat, start_lon = endpoint_position(records)
+    end_lat, end_lon = endpoint_position(reversed(records))
     distance = last_non_null(records, "distance")
 
     average_speed = session.get("avg_speed")
@@ -271,10 +276,10 @@ def parse_fit(path):
         "part_number": software.get("part_number"),
         "start_timestamp": start_record["timestamp"] + FIT_EPOCH,
         "end_timestamp": end_record["timestamp"] + FIT_EPOCH,
-        "start_lat": (
-            semicircles_to_degrees(start_lat) if start_lat is not None else None
-        ),
-        "end_lat": semicircles_to_degrees(end_lat) if end_lat is not None else None,
+        "start_lat": start_lat,
+        "start_lon": start_lon,
+        "end_lat": end_lat,
+        "end_lon": end_lon,
         "distance": distance / 100.0 if distance is not None else None,
         "average_speed": average_speed,
     }
