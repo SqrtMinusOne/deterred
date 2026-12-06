@@ -99,6 +99,43 @@ Return a plist with the following keys:
     (list :kind 'timeline :aggregate 'sum :min 0
           :value (sort values (lambda (a b) (< (car a) (car b)))))))
 
+(defun deterred-ai-indicators--sum-expression (metric)
+  "Return the SQL aggregate for token or priced cost METRIC."
+  (pcase metric
+    ((or 'cost 'daily-cost)
+     "sum(CASE WHEN u.pricing_status IN ('priced', 'historical', 'not-applicable')
+               THEN u.usd_cost END) / 1000000.0")
+    ((or 'tokens 'daily-tokens) "sum(u.total_tokens)")
+    (_ (error "Unknown AI metric: %s" metric))))
+
+(defun deterred-ai-indicators--daily (metric start end providers models hosts projects qualities)
+  "Group METRIC by usage date for START, END and selected AI filters.
+Group stored dates in SQLite.  For legacy rows with no usage date,
+convert their timestamps using `deterred-ai-time-zone'."
+  (let* ((where (deterred-ai-indicators--where start end providers models hosts projects qualities))
+         (rows (sqlite-select
+                (deterred-db--init)
+                (concat "SELECT u.usage_date, CASE WHEN u.usage_date IS NULL THEN u.timestamp END, "
+                        (deterred-ai-indicators--sum-expression metric)
+                        " FROM ai_usage_effective u WHERE 1 = 1" (car where) " GROUP BY 1, 2")
+                (cdr where)))
+         (totals (make-hash-table :test #'equal))
+         values)
+    (pcase-dolist (`(,stored-date ,timestamp ,value) rows)
+      (let* ((date (or stored-date (deterred-indicator-data--date timestamp deterred-ai-time-zone)))
+             (previous (gethash date totals)))
+        (puthash date (if (numberp value) (+ (or previous 0) value) previous) totals)))
+    (maphash (lambda (date value) (push (list date value) values)) totals)
+    (deterred-indicator-data--daily-rows values 0 (if (eq metric 'cost) "USD" "tokens"))))
+
+(defun deterred-ai-indicators--daily-tokens (start end providers models hosts projects qualities)
+  "Count daily tokens between START and END with the selected AI filters."
+  (deterred-ai-indicators--daily 'tokens start end providers models hosts projects qualities))
+
+(defun deterred-ai-indicators--daily-cost (start end providers models hosts projects qualities)
+  "Sum daily known cost between START and END with the selected AI filters."
+  (deterred-ai-indicators--daily 'cost start end providers models hosts projects qualities))
+
 (defun deterred-ai-indicators--value (metric dimension start end providers models hosts projects qualities top)
   "Return an AI result for METRIC, DIMENSION and the selected filters.
 METRIC is `cost', `tokens', `daily-cost', `daily-tokens', `timeline'
@@ -129,10 +166,7 @@ or entirely unpriced usage return an object instead of a measured zero."
           (deterred-indicator-data--stack (list (list "Added" added) (list "Removed" removed))))))
      (t
       (let* ((average (memq metric '(daily-cost daily-tokens)))
-             (expression (pcase metric
-                           ((or 'cost 'daily-cost) "sum(CASE WHEN u.pricing_status IN ('priced', 'historical', 'not-applicable') THEN u.usd_cost END) / 1000000.0")
-                           ((or 'tokens 'daily-tokens) "sum(u.total_tokens)")
-                           (_ (error "Unknown AI metric: %s" metric))))
+             (expression (deterred-ai-indicators--sum-expression metric))
              (label (pcase dimension
                       ('model "u.model_name")
                       ('project "coalesce(p.name, 'Unknown')")
@@ -153,9 +187,9 @@ or entirely unpriced usage return an object instead of a measured zero."
                 (deterred-indicator-data--average value start end (deterred-ai-indicators--dates where))
               (deterred-indicator-data--bar value)))))))))
 
-(defmacro deterred-ai-indicators--define (name title metric &optional dimension)
-  "Define NAME with TITLE for METRIC and optional DIMENSION."
-  `(deterred-indicator-define ,name :title ,title :group "AI Usage"
+(defmacro deterred-ai-indicators--define (name title metric &optional dimension daily)
+  "Define NAME with TITLE for METRIC and optional DIMENSION and DAILY evaluator."
+  `(deterred-indicator-define ,name :title ,title :group "AI Usage" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -174,8 +208,8 @@ or entirely unpriced usage return an object instead of a measured zero."
                                         ai-providers ai-models ai-hostnames ai-projects ai-quality
                                         ,(when dimension 'ai-top))))
 
-(deterred-ai-indicators--define ai-cost "Priced usage cost (USD)" cost)
-(deterred-ai-indicators--define ai-tokens "Tokens count" tokens)
+(deterred-ai-indicators--define ai-cost "Priced usage cost (USD)" cost nil deterred-ai-indicators--daily-cost)
+(deterred-ai-indicators--define ai-tokens "Tokens count" tokens nil deterred-ai-indicators--daily-tokens)
 (deterred-ai-indicators--define ai-daily-cost "Average daily cost (USD)" daily-cost)
 (deterred-ai-indicators--define ai-daily-tokens "Average daily tokens" daily-tokens)
 (deterred-ai-indicators--define ai-tokens-profile "Tokens per interval" timeline)

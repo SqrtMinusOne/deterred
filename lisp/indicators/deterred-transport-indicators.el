@@ -16,24 +16,43 @@
 (require 'deterred-indicator-data)
 (require 'deterred-locations)
 
-(defun deterred-transport-indicators--rows (start end sources modes routes)
+(defun deterred-transport-indicators--rows (start end sources modes routes &optional daily-aggregate)
   "Return trips selected by START, END, SOURCES, MODES and ROUTES.
 Each row is (TIMESTAMP TRANSPORT COST).  COST is a ruble amount or
-nil when unknown.  Empty filter lists select all values."
+nil when unknown.  Empty filter lists select all values.  With the
+internal SQL expression DAILY-AGGREGATE, return (DATE VALUE) rows."
   (let ((where (deterred-indicator-data--where
                 start end "timestamp"
                 (list (cons "source" sources) (cons "transport" modes)
                       (cons "route" routes)))))
     (sqlite-select
      (deterred-db--init)
-     (concat "SELECT timestamp, transport, cost FROM transport_trips WHERE 1 = 1"
-             (car where) " ORDER BY timestamp") (cdr where))))
+     (concat "SELECT "
+             (if daily-aggregate (concat "date(timestamp, 'unixepoch', 'localtime'), " daily-aggregate)
+               "timestamp, transport, cost")
+             " FROM transport_trips WHERE 1 = 1" (car where)
+             (if daily-aggregate " GROUP BY 1" " ORDER BY timestamp")) (cdr where))))
 
-(defmacro deterred-transport-indicators--define (name title stacked &rest body)
+(defun deterred-transport-indicators--daily-trips (start end sources modes routes)
+  "Count trips between START and END per day matching SOURCES, MODES and ROUTES."
+  (deterred-indicator-data--daily-rows
+   (deterred-transport-indicators--rows start end sources modes routes "count(*)") 0 "trips"))
+
+(defun deterred-transport-indicators--daily-cost (start end sources modes routes)
+  "Sum known fares per day from START to END for SOURCES, MODES and ROUTES."
+  (deterred-indicator-data--daily-rows
+   (deterred-transport-indicators--rows start end sources modes routes "sum(cost)") nil "RUB"))
+
+(defun deterred-transport-indicators--daily-fare (start end sources modes routes)
+  "Average known fares per day from START to END for SOURCES, MODES and ROUTES."
+  (deterred-indicator-data--daily-rows
+   (deterred-transport-indicators--rows start end sources modes routes "avg(cost)") nil "RUB"))
+
+(defmacro deterred-transport-indicators--define (name title stacked body &optional daily)
   "Define Transport indicator NAME with TITLE and filtered BODY.
-When STACKED is non-nil, add a Top N parameter."
+When STACKED is non-nil, add a Top N parameter.  DAILY is a daily evaluator."
   (declare (indent 3))
-  `(deterred-indicator-define ,name :title ,title :group "Transport"
+  `(deterred-indicator-define ,name :title ,title :group "Transport" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -49,21 +68,24 @@ When STACKED is non-nil, add a Top N parameter."
       ,@(when stacked '((deterred-indicator-param-number :key transport-top :name "Top N"))))
      :body (let ((rows (deterred-transport-indicators--rows
                        start-date end-date transport-sources transport-modes transport-routes)))
-             ,@body)))
+             ,body)))
 
 (deterred-transport-indicators--define transport-trips "Trips" nil
-  (deterred-indicator-data--bar (length rows)))
+  (deterred-indicator-data--bar (length rows))
+  deterred-transport-indicators--daily-trips)
 
 (deterred-transport-indicators--define transport-weekly-trips "Average weekly trips" nil
   (deterred-indicator-data--average (length rows) start-date end-date (mapcar #'car rows) 7))
 
 (deterred-transport-indicators--define transport-cost "Transport cost (RUB)" nil
   (let ((costs (delq nil (mapcar #'caddr rows))))
-    (deterred-indicator-data--bar (when costs (apply #'+ costs)))))
+    (deterred-indicator-data--bar (when costs (apply #'+ costs))))
+  deterred-transport-indicators--daily-cost)
 
 (deterred-transport-indicators--define transport-average-fare "Average fare (RUB)" nil
   (let ((costs (delq nil (mapcar #'caddr rows))))
-    (deterred-indicator-data--bar (when costs (/ (apply #'+ costs) (float (length costs)))))))
+    (deterred-indicator-data--bar (when costs (/ (apply #'+ costs) (float (length costs))))))
+  deterred-transport-indicators--daily-fare)
 
 (deterred-transport-indicators--define transport-modes "Trips by transport" t
   (deterred-indicator-data--stack (mapcar (lambda (row) (list (cadr row) 1)) rows) transport-top))

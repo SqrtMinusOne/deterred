@@ -967,7 +967,7 @@ else:
     images.append(None)
 
 if not df_cost_month.empty:
-    fig, ax = plt.subplots(figsize=(10, 5))
+    fig, ax = plt.subplots(figsize=(10, 6))
     df_pivot = df_cost_month.pivot(index='month', columns='model_name', values='cost').fillna(0)
     df_pivot.plot(ax=ax, kind='bar', stacked=True)
     ax.set_title('Cost by model per month ($)')

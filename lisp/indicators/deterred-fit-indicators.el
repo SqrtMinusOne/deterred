@@ -55,50 +55,82 @@ See `deterred-indicator-data--occupancy' for the result structure."
                (deterred-fit-indicators--rows lower upper sports software parts t))
        lower upper))))
 
-(defmacro deterred-fit-indicators--define (name title &rest body)
+(defun deterred-fit-indicators--daily (expression missing unit start end sports software parts)
+  "Compute daily EXPRESSION by activity start for the selected FIT filters."
+  (let ((where (deterred-indicator-data--where
+                start end "start_timestamp"
+                (list (cons "sport_name" sports) (cons "software" software)
+                      (cons "part_number" parts)))))
+    (deterred-indicator-data--daily-rows
+     (sqlite-select
+      (deterred-db--init)
+      (concat "SELECT date(start_timestamp, 'unixepoch', 'localtime'), " expression
+              " FROM fit_activity WHERE 1=1" (car where) " GROUP BY 1 ORDER BY 1")
+      (cdr where))
+     missing unit)))
+
+(defun deterred-fit-indicators--distance-km (rows)
+  "Sum recorded distances in ROWS in kilometres.
+Return zero for an empty selection and nil if every activity lacks distance."
+  (let ((distances (delq nil (mapcar #'caddr rows))))
+    (when (or (null rows) distances)
+      (/ (apply #'+ distances) 1000.0))))
+
+(defmacro deterred-fit-indicators--define (name title daily &rest body)
   "Define a FIT indicator NAME with TITLE and filtered BODY."
-  (declare (indent 2))
-  `(deterred-indicator-define ,name :title ,title :group "FIT"
-     :params
-     ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
-      (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
-      (deterred-indicator-param-completing-read-multiple
-       :key fit-sports :name "Sports"
-       :options (eval (deterred-indicator-data--options
-                       "SELECT DISTINCT sport_name FROM fit_activity WHERE sport_name IS NOT NULL ORDER BY sport_name")))
-      (deterred-indicator-param-completing-read-multiple
-       :key fit-software :name "Recording software"
-       :options (eval (deterred-indicator-data--options
-                       "SELECT DISTINCT software FROM fit_activity WHERE software IS NOT NULL ORDER BY software")))
-      (deterred-indicator-param-completing-read-multiple
-       :key fit-parts :name "Device part numbers"
-       :options (eval (deterred-indicator-data--options
-                       "SELECT DISTINCT part_number FROM fit_activity WHERE part_number IS NOT NULL ORDER BY part_number"))))
-     :body (progn ,@body)))
+  (declare (indent 3))
+  (let ((daily-fn (and daily (intern (format "deterred-%s--daily" name)))))
+    `(progn
+       ,@(when daily
+           `((defun ,daily-fn (start end sports software parts)
+               ,(concat "Compute daily " title ".")
+               (deterred-fit-indicators--daily ,@daily start end sports software parts))))
+       (deterred-indicator-define ,name :title ,title :group "FIT" :daily ,daily-fn
+         :params
+         ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
+          (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
+          (deterred-indicator-param-completing-read-multiple
+           :key fit-sports :name "Sports"
+           :options (eval (deterred-indicator-data--options
+                           "SELECT DISTINCT sport_name FROM fit_activity WHERE sport_name IS NOT NULL ORDER BY sport_name")))
+          (deterred-indicator-param-completing-read-multiple
+           :key fit-software :name "Recording software"
+           :options (eval (deterred-indicator-data--options
+                           "SELECT DISTINCT software FROM fit_activity WHERE software IS NOT NULL ORDER BY software")))
+          (deterred-indicator-param-completing-read-multiple
+           :key fit-parts :name "Device part numbers"
+           :options (eval (deterred-indicator-data--options
+                           "SELECT DISTINCT part_number FROM fit_activity WHERE part_number IS NOT NULL ORDER BY part_number"))))
+         :body (progn ,@body)))))
 
 (deterred-fit-indicators--define fit-activities "Recorded activities"
+    ("COUNT(*)" 0 "activities")
   (deterred-indicator-data--bar
    (length (deterred-fit-indicators--rows start-date end-date fit-sports fit-software fit-parts))))
 
 (deterred-fit-indicators--define fit-distance "Distance (km)"
-  (let ((distances (delq nil (mapcar #'caddr (deterred-fit-indicators--rows
-                                            start-date end-date fit-sports fit-software fit-parts)))))
-    (deterred-indicator-data--bar (when distances (/ (apply #'+ distances) 1000.0)))))
+    ("SUM(distance) / 1000.0" 0 "km")
+  (deterred-indicator-data--bar
+   (deterred-fit-indicators--distance-km
+    (deterred-fit-indicators--rows start-date end-date fit-sports fit-software fit-parts))))
 
 (deterred-fit-indicators--define fit-weekly-distance "Average distance per week (km)"
-  (let* ((rows (deterred-fit-indicators--rows start-date end-date fit-sports fit-software fit-parts))
-         (distances (delq nil (mapcar #'caddr rows))))
-    (deterred-indicator-data--average
-     (when distances (/ (apply #'+ distances) 1000.0))
-     start-date end-date (mapcar #'car rows) 7)))
+    nil
+  (let ((rows (deterred-fit-indicators--rows start-date end-date fit-sports fit-software fit-parts)))
+    (if rows
+        (deterred-indicator-data--average (deterred-fit-indicators--distance-km rows)
+                                         start-date end-date (mapcar #'car rows) 7)
+      (deterred-indicator-data--bar 0))))
 
 (deterred-fit-indicators--define fit-elapsed-hours "Recorded elapsed time (hours)"
+    ("SUM(MAX(0, end_timestamp - start_timestamp)) / 3600.0" 0 "hours")
   (deterred-indicator-data--bar
    (/ (cl-loop for (start end) in (deterred-fit-indicators--rows
                                   start-date end-date fit-sports fit-software fit-parts)
                sum (max 0 (- end start))) 3600.0)))
 
 (deterred-fit-indicators--define fit-occupancy "Activity occupancy per interval"
+    nil
   (deterred-fit-indicators--profile start-date end-date fit-sports fit-software fit-parts))
 
 (provide 'deterred-fit-indicators)

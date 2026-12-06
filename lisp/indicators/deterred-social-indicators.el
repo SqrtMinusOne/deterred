@@ -62,11 +62,20 @@ as an indicator result plist."
           top)))
       (_ (deterred-indicator-data--bar (length events))))))
 
+(defun deterred-social-indicators--daily-activity (start end platforms types subreddits chats)
+  "Count filtered authored events by their local date."
+  (let ((counts (make-hash-table :test #'equal)) days)
+    (dolist (event (deterred-social-indicators--events start end platforms types subreddits chats))
+      (cl-incf (gethash (deterred-indicator-data--date (alist-get 'timestamp event)) counts 0)))
+    (maphash (lambda (date count) (push (list date count) days)) counts)
+    (deterred-indicator-data--daily-rows days 0 "events")))
+
 (defmacro deterred-social-indicators--define (name title kind &optional stacked)
   "Define social indicator NAME with TITLE and result KIND.
 With STACKED, expose the Top N parameter."
   `(deterred-indicator-define ,name
      :title ,title :group "Social Media"
+     ,@(when (eq kind 'count) '(:daily deterred-social-indicators--daily-activity))
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)

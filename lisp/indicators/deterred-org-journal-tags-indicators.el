@@ -15,23 +15,43 @@
 (require 'deterred-indicator-data)
 (require 'deterred-locations)
 
-(defun deterred-org-journal-tags-indicators--records (start end tags)
+(defun deterred-org-journal-tags-indicators--records (start end tags &optional daily-aggregate)
   "Return (TIMESTAMP SIZE) rows matching START, END and any of TAGS.
 
 START and END are optional inclusive Unix timestamps.  Empty TAGS
-selects all journal records, including records without tags."
+selects all journal records, including records without tags.  With the
+internal SQL expression DAILY-AGGREGATE, return (DATE VALUE) rows."
   (let ((where (deterred-indicator-data--where start end "r.timestamp" nil)))
     (sqlite-select
      (deterred-db--init)
      (concat
-      "SELECT r.timestamp, r.size FROM org_journal_record r WHERE 1 = 1"
+      "SELECT " (if daily-aggregate
+                    (concat "date(r.timestamp, 'unixepoch', 'localtime'), " daily-aggregate)
+                  "r.timestamp, r.size")
+      " FROM org_journal_record r WHERE 1 = 1"
       (car where)
       (when tags
         (concat " AND EXISTS (SELECT 1 FROM org_journal_record_tag rt
                  JOIN org_journal_tag t ON t.id = rt.tag_id
                  WHERE rt.record_id = r.id"
-                (deterred-indicator-data--in "t.name" tags) ")")))
+                (deterred-indicator-data--in "t.name" tags) ")"))
+      (when daily-aggregate " GROUP BY 1"))
      (append (cdr where) tags))))
+
+(defun deterred-org-journal-tags-indicators--daily-entries (start end tags)
+  "Count entries matching TAGS per day between START and END."
+  (deterred-indicator-data--daily-rows
+   (deterred-org-journal-tags-indicators--records start end tags "count(*)") 0 "entries"))
+
+(defun deterred-org-journal-tags-indicators--daily-size (start end tags)
+  "Sum the sizes of entries matching TAGS per day between START and END."
+  (deterred-indicator-data--daily-rows
+   (deterred-org-journal-tags-indicators--records start end tags "sum(r.size)") 0 "characters"))
+
+(defun deterred-org-journal-tags-indicators--daily-mean (start end tags)
+  "Average the sizes of entries matching TAGS per day between START and END."
+  (deterred-indicator-data--daily-rows
+   (deterred-org-journal-tags-indicators--records start end tags "avg(r.size)") nil "characters"))
 
 (defun deterred-org-journal-tags-indicators--profile (rows)
   "Return a timeline of journal ROWS using historical clock offsets.
@@ -46,11 +66,11 @@ history signals the same error as the journal dashboard."
              rows)
      nil nil)))
 
-(defmacro deterred-org-journal-tags-indicators--define (name title body)
-  "Define journal indicator NAME with TITLE and BODY."
+(defmacro deterred-org-journal-tags-indicators--define (name title body &optional daily)
+  "Define journal indicator NAME with TITLE, BODY and optional DAILY evaluator."
   (declare (indent 2))
   `(deterred-indicator-define ,name
-     :title ,title :group "Org Journal Tags"
+     :title ,title :group "Org Journal Tags" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -62,17 +82,20 @@ history signals the same error as the journal dashboard."
                        start-date end-date org-journal-tags))) ,body)))
 
 (deterred-org-journal-tags-indicators--define org-journal-entries "Journal entries"
-  (deterred-indicator-data--bar (length rows)))
+  (deterred-indicator-data--bar (length rows))
+  deterred-org-journal-tags-indicators--daily-entries)
 
 (deterred-org-journal-tags-indicators--define org-journal-weekly-entries "Average weekly entries"
   (deterred-indicator-data--average (length rows) start-date end-date (mapcar #'car rows) 7))
 
 (deterred-org-journal-tags-indicators--define org-journal-characters "Journal text size (characters)"
-  (deterred-indicator-data--bar (apply #'+ (mapcar #'cadr rows))))
+  (deterred-indicator-data--bar (apply #'+ (mapcar #'cadr rows)))
+  deterred-org-journal-tags-indicators--daily-size)
 
 (deterred-org-journal-tags-indicators--define org-journal-average-size "Average entry size (characters)"
   (deterred-indicator-data--bar
-   (when rows (/ (float (apply #'+ (mapcar #'cadr rows))) (length rows)))))
+   (when rows (/ (float (apply #'+ (mapcar #'cadr rows))) (length rows))))
+  deterred-org-journal-tags-indicators--daily-mean)
 
 (deterred-org-journal-tags-indicators--define org-journal-profile "Entries per interval"
   (deterred-org-journal-tags-indicators--profile rows))

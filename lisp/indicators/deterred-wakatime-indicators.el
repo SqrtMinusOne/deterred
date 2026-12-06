@@ -92,12 +92,25 @@ Return a `timeline' result with fractions and `:aggregate' `mean'."
                 (append (when start (list start)) (when end (list end)) projects))))
     (deterred-indicator-data--occupancy spans start end)))
 
-(defmacro deterred-wakatime-indicators--define (name title body &optional top folders)
+(defun deterred-wakatime-indicators--daily (start end projects)
+  "Read daily summary hours for PROJECTS from START through END."
+  (let ((where (deterred-indicator-data--where
+                start end "s.timestamp" (list (cons "s.project_id" projects)))))
+    (deterred-indicator-data--daily-rows
+     (sqlite-select
+      (deterred-db--init)
+      (concat "SELECT date(s.timestamp, 'unixepoch', 'localtime'), SUM(s.total_seconds) / 3600.0
+               FROM wakatime_grand_total s JOIN wakatime_projects p ON p.id = s.project_id
+               WHERE 1=1" (car where) " GROUP BY 1 ORDER BY 1")
+      (cdr where))
+     0 "hours")))
+
+(defmacro deterred-wakatime-indicators--define (name title body &optional top folders daily)
   "Define WakaTime indicator NAME with TITLE and BODY.
 TOP adds a category-limit selector; FOLDERS adds folder selection."
   (declare (indent 2))
   `(deterred-indicator-define ,name
-     :title ,title :group "WakaTime"
+     :title ,title :group "WakaTime" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -114,7 +127,8 @@ TOP adds a category-limit selector; FOLDERS adds folder selection."
 (deterred-wakatime-indicators--define wakatime-hours "Coding time (hours)"
   (deterred-indicator-data--bar
    (deterred-wakatime-indicators--hours
-    (deterred-wakatime-indicators--records start-date end-date wakatime-projects))))
+    (deterred-wakatime-indicators--records start-date end-date wakatime-projects)))
+  nil nil deterred-wakatime-indicators--daily)
 
 (deterred-wakatime-indicators--define wakatime-daily-hours "Average daily coding time (hours)"
   (let* ((rows (deterred-wakatime-indicators--records start-date end-date wakatime-projects))

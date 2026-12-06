@@ -108,6 +108,53 @@ Combine repeated commodities without combining different units."
         (cl-incf (alist-get commodity values 0 nil #'equal) (* (or sign 1) quantity))))
     (sort values (lambda (a b) (string< (car a) (car b))))))
 
+(defun deterred-hledger-indicators--args (kind start end filters exchange &optional breakdown depth daily)
+  "Build the balance report arguments shared by aggregate and daily indicators."
+  (append
+   '("balance" "--output-format=json" "--flat")
+   (when start (list (concat "--begin=" (deterred-indicator-data--date start))))
+   (when end
+     (list (concat "--end=" (format-time-string
+                             "%F" (+ 86400 (deterred-indicator-data--day end)) t))))
+   (when (eq breakdown 'payee) '("--pivot=payee"))
+   (when (and (eq breakdown 'account) depth) (list (format "--depth=%d" depth)))
+   (when exchange
+     (cons (concat "--exchange=" exchange)
+           (cl-loop for (path . _) in deterred-hledger-exchange-params
+                    when (file-exists-p path) collect
+                    (concat "--file=" (expand-file-name path)))))
+   (when daily '("--daily" "--empty" "--depth=0"))
+   (when (and daily (eq kind 'net-worth)) '("--historical"))
+   (deterred-hledger-indicators--query kind filters)))
+
+(defun deterred-hledger-indicators--daily (kind start end filters exchange)
+  "Read daily KIND balances from START through END, including opening net worth.
+Require a single commodity across the series.  Use FILTERS, EXCHANGE and
+the same input files and cache as the aggregate indicators."
+  (let* ((args (deterred-hledger-indicators--args kind start end filters exchange nil nil t))
+         (report (deterred-hledger-indicators--call args t))
+         (sign (if (memq kind '(income net-income)) -1 1))
+         (dates (alist-get 'prDates report))
+         (amounts (alist-get 'prrAmounts (alist-get 'prTotals report)))
+         (commodities (cdr (assoc "cur" filters)))
+         values units)
+    (unless (and (assq 'prDates report) (assq 'prTotals report)
+                 (= (length dates) (length amounts)))
+      (error "Unexpected hledger daily report"))
+    (cl-loop for period in dates for balances in amounts
+             for date = (car period)
+             for sum = 0 do
+             (dolist (amount (deterred-hledger-indicators--amounts balances sign))
+               ;; hledger emits a unitless zero for dates with no postings.
+               (unless (and (equal (car amount) "") (zerop (cdr amount)))
+                 (cl-pushnew (car amount) units :test #'equal))
+               (cl-incf sum (cdr amount)))
+             (when (cdr units)
+               (user-error "Select one commodity or an exchange target for daily financial indicators"))
+             (push (cons (if (stringp date) date (alist-get 'contents date)) sum) values))
+    (list :values (nreverse values) :missing 0
+          :unit (or (car units) exchange (and (length= commodities 1) (car commodities))))))
+
 (defun deterred-hledger-indicators--value (kind breakdown start end filters exchange depth top)
   "Return the financial indicator for KIND, BREAKDOWN and selected filters.
 KIND and FILTERS follow `deterred-hledger-indicators--query'.  BREAKDOWN
@@ -123,21 +170,8 @@ single-commodity breakdown, or an `obj' whose value is an alist of
   (when (and start end (> start end)) (user-error "Start date is after end date"))
   (when (and depth (not (and (integerp depth) (> depth 0))))
     (user-error "Account depth must be a positive integer"))
-  (let* ((args (append
-                '("balance" "--output-format=json" "--flat")
-                (when start (list (concat "--begin=" (deterred-indicator-data--date start))))
-                (when end (list (concat "--end=" (format-time-string
-                                                   "%F" (+ 86400 (deterred-indicator-data--day end)) t))))
-                (when (eq breakdown 'payee) '("--pivot=payee"))
-                (when (and (eq breakdown 'account) depth) (list (format "--depth=%d" depth)))
-                (when exchange
-                  (cons (concat "--exchange=" exchange)
-                        (delq nil (mapcar (lambda (entry)
-                                           (when (file-exists-p (car entry))
-                                             (concat "--file=" (expand-file-name (car entry)))))
-                                         deterred-hledger-exchange-params))))
-                (deterred-hledger-indicators--query kind filters)))
-         (report (deterred-hledger-indicators--call args t))
+  (let* ((report (deterred-hledger-indicators--call
+                  (deterred-hledger-indicators--args kind start end filters exchange breakdown depth) t))
          (sign (if (memq kind '(income net-income)) -1 1))
          (totals (deterred-hledger-indicators--amounts (cadr report) sign)))
     (if breakdown
@@ -155,34 +189,45 @@ single-commodity breakdown, or an `obj' whose value is an alist of
 
 (defmacro deterred-hledger-indicators--define (name title kind &optional breakdown)
   "Define financial indicator NAME with TITLE for KIND and BREAKDOWN."
-  `(deterred-indicator-define ,name :title ,title :group "hledger"
-     :params
-     ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
-      (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
-      ,@(mapcar (lambda (field)
-                  `(deterred-indicator-param-completing-read-multiple
-                    :key ,(intern (concat "hledger-" (car field))) :name ,(concat "hledger " (car field))
-                    :options (eval (deterred-hledger-indicators--options ,(car field)))))
-                '(("accounts") ("commodities") ("payees") ("descriptions") ("tags") ("notes") ("codes")))
-      (deterred-indicator-param-completing-read :key hledger-exchange :name "Exchange target"
-       :options (eval (deterred-hledger-indicators--options "commodities")))
-      (deterred-indicator-param-completing-read-multiple :key hledger-status :name "hledger status"
-       :options (("Unmarked" . "") ("Pending" . "!") ("Cleared" . "*")))
-      (deterred-indicator-param-completing-read-multiple :key hledger-types :name "Account types"
-       :options (("Assets" . "A") ("Cash" . "C") ("Liabilities" . "L")
-                 ("Equity" . "E") ("Revenue" . "R") ("Expenses" . "X")))
-      ,@(when (eq breakdown 'account)
-          '((deterred-indicator-param-number :key hledger-depth :name "Account depth")))
-      ,@(when breakdown '((deterred-indicator-param-number :key hledger-top :name "Top N financial categories"))))
-     :body (deterred-hledger-indicators--value
-            ',kind ',breakdown start-date end-date
-            (list (cons "acct" hledger-accounts) (cons "cur" hledger-commodities)
+  (let ((daily (unless breakdown (intern (format "deterred-%s--daily" name))))
+        (filters '(list (cons "acct" hledger-accounts) (cons "cur" hledger-commodities)
                   (cons "payee" hledger-payees) (cons "desc" hledger-descriptions)
                   (cons "tag" hledger-tags) (cons "note" hledger-notes)
                   (cons "code" hledger-codes) (cons "status" hledger-status)
-                  (cons "type" hledger-types))
-            hledger-exchange ,(when (eq breakdown 'account) 'hledger-depth)
-            ,(when breakdown 'hledger-top))))
+                  (cons "type" hledger-types))))
+    `(progn
+       ,@(when daily
+           `((defun ,daily (start-date end-date hledger-accounts hledger-commodities
+                            hledger-payees hledger-descriptions hledger-tags hledger-notes
+                            hledger-codes hledger-exchange hledger-status hledger-types)
+               ,(concat "Return " title " per date.")
+               (deterred-hledger-indicators--daily ',kind start-date end-date
+                                                  ,filters hledger-exchange))))
+       (deterred-indicator-define ,name :title ,title :group "hledger"
+         :daily ,daily :daily-title ,(when (eq kind 'net-worth) "Closing net worth")
+         :params
+         ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
+          (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
+          ,@(mapcar (lambda (field)
+                      `(deterred-indicator-param-completing-read-multiple
+                        :key ,(intern (concat "hledger-" (car field))) :name ,(concat "hledger " (car field))
+                        :options (eval (deterred-hledger-indicators--options ,(car field)))))
+                    '(("accounts") ("commodities") ("payees") ("descriptions") ("tags") ("notes") ("codes")))
+          (deterred-indicator-param-completing-read :key hledger-exchange :name "Exchange target"
+           :options (eval (deterred-hledger-indicators--options "commodities")))
+          (deterred-indicator-param-completing-read-multiple :key hledger-status :name "hledger status"
+           :options (("Unmarked" . "") ("Pending" . "!") ("Cleared" . "*")))
+          (deterred-indicator-param-completing-read-multiple :key hledger-types :name "Account types"
+           :options (("Assets" . "A") ("Cash" . "C") ("Liabilities" . "L")
+                     ("Equity" . "E") ("Revenue" . "R") ("Expenses" . "X")))
+          ,@(when (eq breakdown 'account)
+              '((deterred-indicator-param-number :key hledger-depth :name "Account depth")))
+          ,@(when breakdown '((deterred-indicator-param-number :key hledger-top :name "Top N financial categories"))))
+         :body (deterred-hledger-indicators--value
+                ',kind ',breakdown start-date end-date
+                ,filters
+                hledger-exchange ,(when (eq breakdown 'account) 'hledger-depth)
+                ,(when breakdown 'hledger-top))))))
 
 (deterred-hledger-indicators--define hledger-expenses "Expenses" expenses)
 (deterred-hledger-indicators--define hledger-income "Income" income)

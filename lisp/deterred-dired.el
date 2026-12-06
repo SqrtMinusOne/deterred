@@ -32,79 +32,10 @@
 
 (require 'deterred-db)
 
-(defvar deterred-wakatime-dired--project-id-by-path nil
-  "A hash map mapping projects paths to their ids.")
-
-(defun deterred-dired--index-build (items &optional sum-field index project-root)
-  "Build a time spent per file index.
-
-ITEMS is a list of alists with the following keys:
-- path
-- SUM-FIELD - the field to summarise.
-- timestamp
-The list needs to be ordered by timestamp.
-
-If INDEX is non-nil, extend this instead.
-
-If PROJECT-ROOT is non-nil, consider paths in ITEMS as relative from
-it, and do not update items above PROJECT-ROOT in the index.
-
-The return value is a hashmap with absolute paths as keys and cons
-cells as values, in which the car is the total sum of the sum-field,
-and the cdr is the last recorded timestamp."
-  (unless index
-    (setq index (make-hash-table :test #'equal)))
-  (dolist (item items)
-    (let* ((parts (file-name-split (alist-get 'path item)))
-           (value (alist-get sum-field item))
-           (timestamp (alist-get 'timestamp item)))
-      (cl-loop
-       for i from (if project-root 2 1) to (seq-length parts)
-       for path = (apply #'file-name-concat (or project-root "/") (seq-take parts i))
-       do (puthash
-           path (cons (+ value (car (gethash path index (cons 0 0)))) timestamp)
-           index))))
-  index)
-
-(defun deterred-dired--get-project-id-by-path ()
-  "Get a hashmaps indexing project ids by path.
-
-The first one maps project id to their full paths.  The second one
-maps all children project ids to all paths up to the root directory."
-  (let* ((db (deterred-db--init))
-         (projects (deterred-db-select-alist
-                    db "SELECT id, project_root FROM wakatime_projects
-WHERE project_root IS NOT NULL AND name != 'Unknown Project'"))
-         (id-by-path (make-hash-table :test 'equal))
-         (ids-by-root (make-hash-table :test 'equal)))
-    (dolist (item projects)
-      (puthash (alist-get 'project_root item) (alist-get 'id item) id-by-path)
-      (let* ((parts (file-name-split (alist-get 'project_root item))))
-        (cl-loop for i from 1 to (seq-length parts)
-                 for path = (apply #'file-name-concat "/" (seq-take parts i))
-                 do (puthash
-                     path (cons (alist-get 'id item) (gethash path ids-by-root))
-                     ids-by-root))))
-    (list id-by-path ids-by-root)))
-
-(defun deterred-dired--project-id (path)
-  "Get wakatime project id by PATH."
-  (let* ((parts (file-name-split path))
-         (i (seq-length parts)))
-    (cl-block search
-      (while (> i 0)
-        (let* ((cand (apply #'file-name-concat "/" (seq-take parts i)))
-               (project-id
-                (gethash
-                 cand deterred-wakatime-dired--project-id-by-path)))
-          (when project-id
-            (cl-return-from search project-id)))
-        (setq i (1- i))))))
-
 ;;;###autoload
 (defclass deterred-dired-source ()
   (name :initarg :name :type string)
-  "Abstract superclass for DETERRED dired integrations."
+  "Abstract class for DETERRED dired integrations."
   :abstract t)
 
 (cl-defgeneric deterred-dired-source-index-init (source &optional db)

@@ -14,6 +14,12 @@
 (require 'deterred-db)
 (require 'deterred-indicator)
 
+(defun deterred-indicator-data--daily-rows (rows missing &optional unit)
+  "Convert (ISO-DATE VALUE) ROWS to a daily series.
+MISSING supplies the value for unlisted dates.  UNIT labels cell values."
+  (list :values (mapcar (lambda (row) (cons (car row) (cadr row))) rows)
+        :missing missing :unit unit))
+
 (defun deterred-indicator-data--date (timestamp &optional zone)
   "Return TIMESTAMP's ISO calendar date in ZONE, or nil.
 ZONE defaults to the Emacs local timezone, as in `format-time-string'."
@@ -145,6 +151,32 @@ Return a plist with `:kind' `bar-stacked' and `:value', an alist of
               (when (< negative 0)
                 (list :min negative :max
                       (apply #'+ (mapcar (lambda (entry) (max 0 (cdr entry))) values))))))))
+
+(defun deterred-indicator-data--daily-span-seconds (rows &optional longest)
+  "Split clipped half-open spans in ROWS at local midnight.
+The first two columns are Unix start and exclusive end.  Return a hash
+from UTC calendar-day coordinates to summed seconds, counting overlapping
+spans separately.  With LONGEST, retain the longest single piece per day."
+  (let ((totals (make-hash-table :test #'eql)))
+    (dolist (row rows)
+      (let ((position (car row)) (end (cadr row)))
+        (while (< position end)
+          (let* ((day (deterred-indicator-data--day position))
+                 (next (min end (deterred-indicator--date-interval-boundary
+                                 (decode-time position) 1 'd)))
+                 (seconds (- next position))
+                 (previous (gethash day totals 0)))
+            (puthash day (if longest (max previous seconds) (+ previous seconds)) totals)
+            (setq position next)))))
+    totals))
+
+(defun deterred-indicator-data--daily-span-hours (rows &optional longest)
+  "Return a daily hours series for clipped ROWS, summed or LONGEST per day."
+  (let (days)
+    (maphash (lambda (day seconds)
+               (push (list (format-time-string "%F" day t) (/ seconds 3600.0)) days))
+             (deterred-indicator-data--daily-span-seconds rows longest))
+    (deterred-indicator-data--daily-rows days 0 "hours")))
 
 (defun deterred-indicator-data--union-seconds (periods)
   "Return the union duration of PERIODS, each (START . END) in seconds."

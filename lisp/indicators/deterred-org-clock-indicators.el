@@ -54,49 +54,57 @@ lists select all values.  Each row contains:
   "Return clock endpoint timestamps for inferring calendar bounds from ROWS."
   (cl-loop for row in rows append (list (car row) (1- (cadr row)))))
 
-(defun deterred-org-clock-indicators--free-weekends (rows start end)
-  "Return the percentage of free weekend dates in ROWS between START and END.
-
-ROWS contains clipped clocks from `deterred-org-clock-indicators--records'.
-Count every Saturday and Sunday in the selected or inferred calendar
-range.  A free day has strictly less than the dashboard's 30-minute
-threshold of summed clock time.  Return an object containing nil
-when the range contains no weekend dates."
-  (let* ((range (deterred-indicator-data--range
-                 start end (mapcar #'deterred-indicator-data--day
-                                   (deterred-org-clock-indicators--dates rows))))
-         (totals (make-hash-table :test #'eql))
-         (weekends 0)
-         (free 0))
-    (dolist (row rows)
-      (let ((position (car row)) (limit (cadr row)))
-        (while (< position limit)
-          (let* ((decoded (decode-time position))
-                 (next (min limit
-                            (time-convert
-                             (encode-time 0 0 0 (1+ (nth 3 decoded))
-                                          (nth 4 decoded) (nth 5 decoded))
-                             'integer)))
-                 (day (deterred-indicator-data--day position)))
-            (puthash day (+ (gethash day totals 0) (- next position)) totals)
-            (setq position next)))))
-    (when (and (car range) (cdr range))
+(defun deterred-org-clock-indicators--weekend-rows (rows start end)
+  "Return (DATE PERCENT) for weekend dates covered by START, END and clock ROWS.
+An individual date is free (100) when its summed booked time is strictly
+below the dashboard's threshold, including weekend dates without clocks."
+  (let ((range (deterred-indicator-data--range
+                start end (mapcar #'deterred-indicator-data--day
+                                  (deterred-org-clock-indicators--dates rows))))
+        (totals (deterred-indicator-data--daily-span-seconds rows)))
+    (when range
       (cl-loop for day from (car range) below (cdr range) by 86400
                when (memq (nth 6 (decode-time day t)) '(0 6))
-               do (cl-incf weekends)
-               and do (when (< (gethash day totals 0)
-                               deterred-dashboard-org-clock-free-weekend-threshold-seconds)
-                        (cl-incf free))))
+               collect (list (format-time-string "%F" day t)
+                             (if (< (gethash day totals 0)
+                                    deterred-dashboard-org-clock-free-weekend-threshold-seconds)
+                                 100 0))))))
+
+(defun deterred-org-clock-indicators--free-weekends (rows start end)
+  "Return the percentage of free weekend days in clipped clock ROWS."
+  (let ((weekends (deterred-org-clock-indicators--weekend-rows rows start end)))
     (deterred-indicator-data--bar
-     (when (> weekends 0) (* 100.0 (/ free (float weekends)))) 100)))
+     (when weekends (/ (cl-loop for row in weekends sum (cadr row))
+                       (float (length weekends)))) 100)))
+
+(defun deterred-org-clock-indicators--daily-hours (start end categories files headlines)
+  "Return summed booked hours for each day in the filtered clock range."
+  (deterred-indicator-data--daily-span-hours
+   (deterred-org-clock-indicators--records start end categories files headlines)))
+
+(defun deterred-org-clock-indicators--daily-longest (start end categories files headlines)
+  "Return the longest single clock portion on each selected day, in hours."
+  (deterred-indicator-data--daily-span-hours
+   (deterred-org-clock-indicators--records start end categories files headlines) t))
+
+(defun deterred-org-clock-indicators--daily-weekends (start end categories files headlines)
+  "Return 100 or 0 for weekend days and leave weekdays unmeasured."
+  (deterred-indicator-data--daily-rows
+   (deterred-org-clock-indicators--weekend-rows
+    (deterred-org-clock-indicators--records start end categories files headlines) start end)
+   nil "%"))
 
 (defmacro deterred-org-clock-indicators--define
-    (name title body &optional top interval-dependent)
+    (name title body &optional top interval-dependent daily &rest daily-options)
   "Define clock indicator NAME with TITLE and BODY.
-TOP adds a category-limit selector.  INTERVAL-DEPENDENT requests reevaluation."
+TOP adds a category-limit selector.  INTERVAL-DEPENDENT requests reevaluation.
+DAILY optionally names the range evaluator.  DAILY-OPTIONS supplies extra
+daily keywords for `deterred-indicator-define'."
   (declare (indent 2))
   `(deterred-indicator-define ,name
      :title ,title :group "Org Clock" :interval-dependent ,interval-dependent
+     ,@(when daily `(:daily ,daily))
+     ,@daily-options
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -115,12 +123,15 @@ TOP adds a category-limit selector.  INTERVAL-DEPENDENT requests reevaluation."
                        "SELECT title || ' [' || file_path || ' · ' || id || ']', id
                         FROM org_headline ORDER BY title, file_path, id")))
       ,@(when top '((deterred-indicator-param-number :key org-clock-top :name "Top N clocks"))))
-     :body (let ((rows (deterred-org-clock-indicators--records
-                       start-date end-date org-clock-categories org-clock-files org-clock-headlines)))
-             ,body)))
+     ,@(when body
+         `(:body (let ((rows (deterred-org-clock-indicators--records
+                             start-date end-date org-clock-categories org-clock-files org-clock-headlines)))
+                   ,body)))))
 
 (deterred-org-clock-indicators--define org-clock-hours "Clocked time (hours)"
-  (deterred-indicator-data--bar (deterred-org-clock-indicators--hours rows)))
+  (deterred-indicator-data--bar (deterred-org-clock-indicators--hours rows))
+  nil nil deterred-org-clock-indicators--daily-hours
+  :daily-thresholds (0.5 2 4 8))
 
 (deterred-org-clock-indicators--define org-clock-daily-hours "Average daily clocked time (hours)"
   (let ((days (deterred-indicator-data--days
@@ -144,7 +155,11 @@ TOP adds a category-limit selector.  INTERVAL-DEPENDENT requests reevaluation."
   nil t)
 
 (deterred-org-clock-indicators--define org-clock-free-weekends "Free weekend days (%)"
-  (deterred-org-clock-indicators--free-weekends rows start-date end-date))
+  (deterred-org-clock-indicators--free-weekends rows start-date end-date)
+  nil nil deterred-org-clock-indicators--daily-weekends)
+
+(deterred-org-clock-indicators--define org-clock-longest "Longest clock (hours)"
+  nil nil nil deterred-org-clock-indicators--daily-longest)
 
 (provide 'deterred-org-clock-indicators)
 ;;; deterred-org-clock-indicators.el ends here

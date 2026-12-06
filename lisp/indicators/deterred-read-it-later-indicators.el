@@ -15,14 +15,15 @@
 (require 'deterred-indicator-data)
 
 (defun deterred-read-it-later-indicators--result
-    (kind start end websites providers languages &optional top)
+    (kind start end websites providers languages &optional top daily)
   "Return read-it-later result KIND for dates and filter selections.
 START and END select stored read/archive timestamps; WEBSITES,
 PROVIDERS and LANGUAGES select hosts, importers and host languages.
 TOP limits breakdowns.  Return an indicator result plist: article
 count, category counts, mean delay in days, or archive-event timeline.
 The `daily-articles' rate divides by every selected or inferred calendar
-date, including dates without archived articles."
+date, including dates without archived articles.  With DAILY, group
+an article count or mean delay by local archive date."
   (deterred-indicator-data--range start end nil)
   (let* ((dimension (pcase kind
                       ('website "a.host")
@@ -38,26 +39,40 @@ date, including dates without archived articles."
          (rows
           (deterred-db-select-template
            (deterred-db--init)
-           (concat "SELECT " select " FROM read_it_later_article a
+           (concat "SELECT " (when daily "date(a.read_at, 'unixepoch', 'localtime'), ")
+                   select " FROM read_it_later_article a
                    LEFT JOIN read_it_later_host h ON h.host = a.host
                    WHERE 1 = 1 [[AND a.read_at >= :start]] [[AND a.read_at <= :end]]
                    [[AND a.host IN :websites]] [[AND a.provider IN :providers]]
                    [[AND coalesce(nullif(h.language, ''), 'Unknown') IN :languages]]"
-                   (when dimension (concat " GROUP BY " dimension)))
+                   (cond (daily " GROUP BY 1")
+                         (dimension (concat " GROUP BY " dimension))))
            `((:start . ,start) (:end . ,end) (:websites . ,websites)
              (:providers . ,providers) (:languages . ,languages)))))
-    (cond (dimension (deterred-indicator-data--stack rows top))
+    (cond (daily (deterred-indicator-data--daily-rows
+                  rows (when (eq kind 'articles) 0) (if (eq kind 'delay) "days" "articles")))
+          (dimension (deterred-indicator-data--stack rows top))
           ((eq kind 'profile)
            (deterred-indicator-data--event-timeline (mapcar #'car rows) start end))
           ((eq kind 'daily-articles)
            (deterred-indicator-data--average (caar rows) start end (delq nil (cdar rows))))
           (t (deterred-indicator-data--bar (caar rows))))))
 
-(defmacro deterred-read-it-later-indicators--define (name title kind &optional stacked)
+(defun deterred-read-it-later-indicators--daily-count (start end websites providers languages)
+  "Count archived articles per day between START and END.
+Filter by WEBSITES, PROVIDERS and LANGUAGES."
+  (deterred-read-it-later-indicators--result 'articles start end websites providers languages nil t))
+
+(defun deterred-read-it-later-indicators--daily-delay (start end websites providers languages)
+  "Average valid archive delays per day between START and END.
+Filter by WEBSITES, PROVIDERS and LANGUAGES."
+  (deterred-read-it-later-indicators--result 'delay start end websites providers languages nil t))
+
+(defmacro deterred-read-it-later-indicators--define (name title kind &optional stacked daily)
   "Define read-it-later indicator NAME with TITLE and KIND.
-With STACKED, expose the Top N parameter."
+With STACKED, expose the Top N parameter.  DAILY is a daily evaluator."
   `(deterred-indicator-define ,name
-     :title ,title :group "Read It Later"
+     :title ,title :group "Read It Later" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -80,11 +95,13 @@ With STACKED, expose the Top N parameter."
             ',kind start-date end-date read-it-later-websites read-it-later-providers
             read-it-later-languages ,(when stacked 'read-it-later-top))))
 
-(deterred-read-it-later-indicators--define read-it-later-articles "Articles read" articles)
+(deterred-read-it-later-indicators--define read-it-later-articles "Articles read" articles
+  nil deterred-read-it-later-indicators--daily-count)
 (deterred-read-it-later-indicators--define read-it-later-daily-articles "Average daily articles archived" daily-articles)
 (deterred-read-it-later-indicators--define read-it-later-websites "Articles by website" website t)
 (deterred-read-it-later-indicators--define read-it-later-languages "Articles by language" language t)
-(deterred-read-it-later-indicators--define read-it-later-delay "Save-to-read delay (days)" delay)
+(deterred-read-it-later-indicators--define read-it-later-delay "Save-to-read delay (days)" delay
+  nil deterred-read-it-later-indicators--daily-delay)
 (deterred-read-it-later-indicators--define read-it-later-profile "Archive events per interval" profile)
 
 (provide 'deterred-read-it-later-indicators)

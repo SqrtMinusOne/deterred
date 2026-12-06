@@ -79,11 +79,20 @@ Return a result plist accepted by `deterred-indicator-define'."
          start end artists albums hostnames dimension)
         top 3600.0)))))
 
+(defun deterred-mpd-indicators--daily-hours (start end artists albums hostnames)
+  "Sum estimated track hours on each playback start date."
+  (deterred-indicator-data--daily-rows
+   (deterred-mpd-indicators--query
+    "date(msl.timestamp, 'unixepoch', 'localtime'), sum(ms.duration) / 3600.0"
+    start end artists albums hostnames "1")
+   0 "hours"))
+
 (defmacro deterred-mpd-indicators--define (name title kind &optional stacked)
   "Define MPD indicator NAME with TITLE and result KIND.
 With STACKED, expose the Top N parameter."
   `(deterred-indicator-define ,name
      :title ,title :group "MPD"
+     ,@(when (eq kind 'hours) '(:daily deterred-mpd-indicators--daily-hours))
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)

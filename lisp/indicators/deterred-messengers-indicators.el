@@ -43,26 +43,56 @@ grouping expression.  Return a list of SQL rows."
      (:types . ,types) (:categories . ,categories) (:direction . ,direction)
      (:my-id . ,(unless (equal deterred-messengers-my-id "") deterred-messengers-my-id)))))
 
-(defun deterred-messengers-indicators--hours (start end services chats types)
-  "Return stored chain hours clipped to START and END.
-SERVICES, CHATS and TYPES filter messengers, chat IDs and chat types.
-Use an EXISTS match for service membership so each chain counts once.
-Return a numeric bar result; do not recompute inferred chains."
+(defun deterred-messengers-indicators--query-chains (select start end services chats types)
+  "Select from stored chain spans clipped to START and END as lower and upper.
+SERVICES, CHATS and TYPES restrict chains.  Use EXISTS for service
+membership so a chain with several matching messages contributes once."
   (deterred-indicator-data--range start end nil)
+  (deterred-db-select-template
+   (deterred-db--init)
+   (concat "WITH spans AS (
+     SELECT max(c.timestamp_start, coalesce(:start, c.timestamp_start)) AS lower,
+            min(c.timestamp_end, coalesce(:upper, c.timestamp_end)) AS upper
+     FROM messenger_message_chain c JOIN messenger_chat mc ON mc.id = c.chat_id
+     WHERE c.timestamp_end > c.timestamp_start
+       [[AND c.timestamp_end > :start]] [[AND c.timestamp_start < :upper]]
+       [[AND mc.id IN :chats]] [[AND mc.type IN :types]]
+       [[AND EXISTS (SELECT 1 FROM messenger_message mm
+                     WHERE mm.chain_id = c.id AND mm.messenger IN :services)]])
+    SELECT " select " FROM spans")
+   `((:start . ,start) (:upper . ,(when end (1+ end)))
+     (:services . ,services) (:chats . ,chats) (:types . ,types))))
+
+(defun deterred-messengers-indicators--hours (start end services chats types)
+  "Return summed hours for stored chains matching the date and chat filters."
   (deterred-indicator-data--bar
-   (caar
-    (deterred-db-select-template
-     (deterred-db--init)
-     "SELECT coalesce(sum(min(c.timestamp_end, coalesce(:upper, c.timestamp_end)) -
-                           max(c.timestamp_start, coalesce(:start, c.timestamp_start))), 0) / 3600.0
-      FROM messenger_message_chain c JOIN messenger_chat mc ON mc.id = c.chat_id
-      WHERE c.timestamp_end > c.timestamp_start
-        [[AND c.timestamp_end > :start]] [[AND c.timestamp_start < :upper]]
-        [[AND mc.id IN :chats]] [[AND mc.type IN :types]]
-        [[AND EXISTS (SELECT 1 FROM messenger_message mm
-                      WHERE mm.chain_id = c.id AND mm.messenger IN :services)]]"
-     `((:start . ,start) (:upper . ,(when end (1+ end)))
-       (:services . ,services) (:chats . ,chats) (:types . ,types))))))
+   (caar (deterred-messengers-indicators--query-chains
+          "coalesce(sum(upper - lower), 0) / 3600.0" start end services chats types))))
+
+(defun deterred-messengers-indicators--daily-hours (start end services chats types)
+  "Sum inferred conversation hours split at local midnight."
+  (deterred-indicator-data--daily-span-hours
+   (deterred-messengers-indicators--query-chains
+    "lower, upper" start end services chats types)))
+
+(defun deterred-messengers-indicators--daily-count
+    (start end services chats types categories &optional direction)
+  "Count filtered messages by local date and optional DIRECTION."
+  (if (and direction (or (null deterred-messengers-my-id) (equal deterred-messengers-my-id "")))
+      (deterred-indicator-data--daily-rows nil nil "messages")
+    (deterred-indicator-data--daily-rows
+     (deterred-messengers-indicators--query
+      "date(mm.timestamp, 'unixepoch', 'localtime'), count(*)"
+      start end services chats types categories direction "1")
+     0 "messages")))
+
+(defun deterred-messengers-indicators--daily-sent (start end services chats types categories)
+  "Return the selected chats' daily outgoing message counts."
+  (deterred-messengers-indicators--daily-count start end services chats types categories "Sent"))
+
+(defun deterred-messengers-indicators--daily-received (start end services chats types categories)
+  "Return the selected chats' daily incoming message counts."
+  (deterred-messengers-indicators--daily-count start end services chats types categories "Received"))
 
 (defun deterred-messengers-indicators--result
     (kind start end services chats types categories &optional top)
@@ -103,6 +133,11 @@ category parameter because stored chains combine message directions
 and cannot allocate duration to individual message categories."
   `(deterred-indicator-define ,name
      :title ,title :group "Messengers"
+     ,@(pcase kind
+         ('count '(:daily deterred-messengers-indicators--daily-count))
+         ('sent '(:daily deterred-messengers-indicators--daily-sent))
+         ('received '(:daily deterred-messengers-indicators--daily-received))
+         ('hours '(:daily deterred-messengers-indicators--daily-hours)))
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)

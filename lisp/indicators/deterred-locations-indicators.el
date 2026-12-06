@@ -43,6 +43,34 @@ history before the first registration is not assigned a location."
           (push (list (cadr row) (- finish begin)) values))))
     (nreverse values)))
 
+(defun deterred-locations-indicators--daily (start end locations)
+  "Return time in LOCATIONS for each calendar date between START and END.
+Before the first registration the location is unknown.  Once registered,
+a day spent elsewhere is zero.  A duration of one means 24 elapsed hours."
+  (let* ((db (deterred-db--init))
+         (current (caar (sqlite-select
+                         db "SELECT location_id FROM location_times
+                             WHERE timestamp < ?
+                             ORDER BY timestamp DESC, location_id DESC LIMIT 1" (list start))))
+         (changes (sqlite-select db "SELECT timestamp, location_id FROM location_times
+                                     WHERE timestamp BETWEEN ? AND ?
+                                     ORDER BY timestamp, location_id" (list start end)))
+         values)
+    (dolist (day (deterred-indicator--date-intervals start end "1d"))
+      (let* ((position (alist-get 'start-date day))
+             (date (deterred-indicator-data--date position))
+             (limit (1+ (alist-get 'end-date day)))
+             (seconds 0))
+        (while (< position limit)
+          (while (and changes (<= (caar changes) position))
+            (setq current (cadr (pop changes))))
+          (let ((next (if changes (min limit (caar changes)) limit)))
+            (when (and current (or (not locations) (member current locations)))
+              (cl-incf seconds (- next position)))
+            (setq position next)))
+        (when current (push (cons date (/ seconds 86400.0)) values))))
+    (list :values (nreverse values) :missing nil :unit "days")))
+
 (defun deterred-locations-indicators--snapshot (end)
   "Return the registered location at END, or now when END is nil.
 Return an object result whose value is nil if location is unknown,
@@ -58,11 +86,11 @@ Earlier Start date and duration filters do not affect this snapshot."
               (list (cons 'name (alist-get 'name location))
                     (cons 'utc-offset (* 3600 (alist-get 'timezone location)))))))))
 
-(defmacro deterred-locations-indicators--define (name title stacked &rest body)
+(defmacro deterred-locations-indicators--define (name title stacked daily &rest body)
   "Define a duration indicator NAME with TITLE and BODY.
 When STACKED is non-nil, include a Top N parameter."
-  (declare (indent 3))
-  `(deterred-indicator-define ,name :title ,title :group "Locations"
+  (declare (indent 4))
+  `(deterred-indicator-define ,name :title ,title :group "Locations" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -77,9 +105,10 @@ When STACKED is non-nil, include a Top N parameter."
                (deterred-indicator-data--bar nil)))))
 
 (deterred-locations-indicators--define locations-days "Time in selected locations (days)" nil
+    deterred-locations-indicators--daily
   (deterred-indicator-data--bar (/ (apply #'+ (mapcar #'cadr rows)) 86400.0)))
 
-(deterred-locations-indicators--define locations-by-location "Time by location (days)" t
+(deterred-locations-indicators--define locations-by-location "Time by location (days)" t nil
   (deterred-indicator-data--stack rows locations-top 86400))
 
 (deterred-indicator-define locations-at-end

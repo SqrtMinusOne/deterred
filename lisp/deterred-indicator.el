@@ -35,6 +35,7 @@
 (require 'deterred-utils)
 (require 'deterred-dashboard)
 (require 'deterred-timeline)
+(require 'deterred-indicator-calendar)
 
 ;;; Parameter groups
 
@@ -291,13 +292,15 @@ key is assigned more than once."
 (defvar deterred-indicators nil
   "A list of DETERRED indicators.
 
-An element of the list is a list of six values:
+An element of the list contains:
 - indicator's unique key;
 - indicator function's name;
 - indicator's title;
 - indicator's param expression;
 - indicator's selection group name (defaults to \"General\");
-- whether changing the timeline interval requires reevaluation.
+- whether changing the timeline interval requires reevaluation;
+- optional daily evaluator (t or a function symbol), daily title and
+  daily color thresholds.
 
 See `deterred-indicator-define' for details.")
 
@@ -311,10 +314,29 @@ indicator selection, independently of normal and pivot parameter groups."
         (string-trim group)
       "General")))
 
+(defvar-local deterred-indicator-query--view 'normal
+  "Current query view, either `normal' or `daily'.")
+
+(defun deterred-indicator--available-p (indicator view)
+  "Return whether registry entry INDICATOR is available in VIEW."
+  (if (eq view 'daily) (nth 6 indicator) (nth 1 indicator)))
+
+(defun deterred-indicator--title (entry)
+  "Return the title of registry ENTRY for the current view."
+  (or (and (eq deterred-indicator-query--view 'daily) (nth 7 entry))
+      (nth 2 entry)))
+
+(defun deterred-indicator--daily-thresholds (entry)
+  "Return the fixed daily color thresholds for registry ENTRY, or nil."
+  (nth 8 entry))
+
 (defun deterred-indicator--groups ()
   "Return distinct selection group names sorted alphabetically, ignoring case."
   (seq-sort-by #'downcase #'string<
-               (delete-dups (mapcar #'deterred-indicator--group deterred-indicators))))
+               (delete-dups (cl-loop for entry in deterred-indicators
+                                     when (deterred-indicator--available-p
+                                           entry deterred-indicator-query--view)
+                                     collect (deterred-indicator--group entry)))))
 
 (defvar-local deterred-indicator-params nil
   "Parameter values for the normal group currently being edited.
@@ -385,7 +407,7 @@ selected values in `deterred-indicator-params', or nil for no selection."
                      :key start-date :name "Start date" :kind from)
                     (deterred-indicator-param-date-range
                      :key end-date :name "End date" :kind to)))
-          title (group "General") interval-dependent body)
+          title (group "General") interval-dependent body daily daily-title daily-thresholds)
   "Define a DETERRED indicator.
 
 An indicator is a function that accepts parameters and returns a value
@@ -423,6 +445,20 @@ can read `deterred-indicator-timeline-interval' for seconds per bucket.
 BODY is an expression that returns the requisite value.  It is
 executed with parameter values from PARAMS bound to their variables.
 
+DAILY opts into daily calendars.  With t, evaluate the numeric BODY
+with each day's start-date and end-date.  A function symbol evaluates
+the entire inclusive range once, taking the same positional arguments
+as BODY.  Return (:values ((ISO-DATE . NUMBER-OR-NIL) ...)
+:missing NUMBER-OR-NIL :unit STRING-OR-NIL).  Each ISO-DATE (YYYY-MM-DD)
+must be unique and inside the requested range.  An explicit nil or a
+nil MISSING denotes an unknown value.  UNIT is optional.  A daily
+definition must declare start-date and end-date.  Omit BODY to register
+a daily-only provider.  DAILY-TITLE overrides TITLE in Daily.
+DAILY-THRESHOLDS is an optional literal list of four increasing positive
+magnitudes, for example (0.5 2 4 8).  A nonzero daily value below the
+first cutoff gets a faint tint.  Each cutoff starts a new shade.  When
+omitted, the calendar scales to the observed values for each sign.
+
 BODY returns a plist with the following keys:
 - `:kind' - `obj' (default), `bar', `bar-stacked', or `timeline';
 - `:value' - any object for `obj', a number for `bar', or an alist
@@ -440,16 +476,28 @@ BODY returns a plist with the following keys:
 Non-plist results are treated as `obj' values.  Renderers are defined
 in `deterred-indicator-render'."
   (declare (indent defun))
-  (deterred-dashboard--require-arguments name params body)
+  (deterred-dashboard--require-arguments name params)
+  (unless (or body (and daily (not (eq daily t))))
+    (error "An indicator needs a body or a daily range evaluator"))
+  (when daily-thresholds
+    (unless daily
+      (error "Daily thresholds for %s require a daily evaluator" name))
+    (unless (and (proper-list-p daily-thresholds) (length= daily-thresholds 4)
+                 (cl-every #'deterred-indicator--finite-number-p daily-thresholds)
+                 (apply #'< 0 daily-thresholds))
+      (error "Daily thresholds for %s require four increasing positive numbers" name)))
   (unless title (setq title (prin1-to-string name)))
   (let ((keys (mapcar (lambda (k) (plist-get (cdr k) :key)) params))
         (fn-name (intern (format "deterred-indicator--%s-eval" name))))
+    (when (and daily (not (and (symbolp daily)
+                               (memq 'start-date keys) (memq 'end-date keys))))
+      (error "Daily indicators require a function symbol or t and both date parameters"))
     `(progn
-       (defun ,fn-name (,@keys)
-         ,body)
-
+       ,@(when body `((defun ,fn-name (,@keys) ,body)))
        (setf (alist-get ',name deterred-indicators)
-             (list ',fn-name ,title ',params ,group ,interval-dependent)))))
+             (list ',(and body fn-name) ,title ',params ,group ,interval-dependent
+                   ,@(when daily `(',daily ,daily-title))
+                   ,@(when daily-thresholds `(',daily-thresholds)))))))
 
 (deterred-indicator-define random
   :params
@@ -1045,8 +1093,9 @@ Selections in disabled groups remain in `deterred-indicators-enabled'."
   (seq-filter
    (lambda (key)
      (when-let ((indicator (assq key deterred-indicators)))
-       (member (deterred-indicator--group indicator)
-               deterred-indicator-groups-enabled)))
+       (and (deterred-indicator--available-p indicator deterred-indicator-query--view)
+            (member (deterred-indicator--group indicator)
+                    deterred-indicator-groups-enabled))))
    deterred-indicators-enabled))
 
 (defvar-local deterred-indicator-pivot-groups nil
@@ -1065,7 +1114,23 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups.")
 See `deterred-indicator-aggregate-params' for normal and pivot groups.")
 
 (defvar-local deterred-indicator-query--results nil
-  "Last evaluated result sections from `deterred-indicator--evaluate'.")
+  "Last executed results for the displayed view.")
+
+(defvar-local deterred-indicator-query--other-view nil
+  "Selections, cached results and folds for the view currently hidden.")
+
+(defvar-local deterred-indicator-query--daily-range nil
+  "Parameter group holding the two global Daily date fields.")
+
+(defvar-local deterred-indicator-query--daily-sets nil
+  "Alist mapping daily indicator keys to their ordered filter sets.
+Each set is a `deterred-indicator-group' with independent filter values.")
+
+(defvar-local deterred-indicator-query--option-cache nil
+  "Last selection and resolved widget definitions for each view.")
+
+(defvar deterred-indicator-query--reuse-options nil
+  "Non-nil while redrawing cached views without reopening data sources.")
 
 (defvar-local deterred-indicator-query--normalized-indicators nil
   "Indicator keys whose stacked bars or timelines use per-row scales.
@@ -1097,6 +1162,109 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
    :id (cl-incf deterred-indicator-query--next-id)
    :groups (list (deterred-indicator-query--new-group))))
 
+(defun deterred-indicator-query--daily-dates ()
+  "Return the date field owner, defaulting to the last 365 local dates."
+  (or deterred-indicator-query--daily-range
+      (let ((today (decode-time)))
+        (setq deterred-indicator-query--daily-range
+              (make-deterred-indicator-group
+               :params (list (cons 'start-date (deterred-indicator--date-interval-boundary
+                                                today -364 'd))
+                             (cons 'end-date (1- (deterred-indicator--date-interval-boundary
+                                                 today 1 'd)))))))))
+
+(defun deterred-indicator-query--filter-sets (key)
+  "Return the filter sets for KEY, creating its initial set if necessary."
+  (or (alist-get key deterred-indicator-query--daily-sets)
+      (setf (alist-get key deterred-indicator-query--daily-sets)
+            (list (deterred-indicator-query--new-group)))))
+
+(defun deterred-indicator-query--add-set (key)
+  "Append an empty filter set for KEY."
+  (setf (alist-get key deterred-indicator-query--daily-sets)
+        (append (deterred-indicator-query--filter-sets key)
+                (list (deterred-indicator-query--new-group)))))
+
+(defun deterred-indicator-query--delete-set (key set)
+  "Remove SET from KEY's filter sets."
+  (let ((sets (deterred-indicator-query--filter-sets key)))
+    (unless (cdr sets) (user-error "Keep one filter set per indicator"))
+    (setf (alist-get key deterred-indicator-query--daily-sets) (delq set sets))))
+
+(defun deterred-indicator--expand-daily-series (series index)
+  "Validate sparse SERIES and expand it in calendar order using date INDEX."
+  (let ((missing (plist-get series :missing))
+        (unit (plist-get series :unit))
+        (observations (plist-get series :values)))
+    (unless (and (plist-member series :values) (proper-list-p observations)
+                 (plist-member series :missing)
+                 (or (null missing) (deterred-indicator--finite-number-p missing))
+                 (or (null unit) (stringp unit)))
+      (error "Daily evaluators must return dated values and a missing-day default"))
+    (let* ((count (hash-table-count index))
+           (values (make-vector count missing))
+           (seen (make-bool-vector count nil)))
+      (dolist (pair observations)
+        (let ((i (and (consp pair) (gethash (car pair) index))))
+          (unless (and i (not (aref seen i))
+                       (or (null (cdr pair)) (deterred-indicator--finite-number-p (cdr pair))))
+            (error "Invalid or duplicate daily measurement: %S" pair))
+          (aset seen i t)
+          (aset values i (cdr pair))))
+      (list :unit unit :values values))))
+
+(defun deterred-indicator--daily-series (entry params range days index)
+  "Evaluate ENTRY with filter PARAMS over RANGE.
+DAYS holds one pair of bounds per date.  INDEX gives each date's position."
+  (let ((keys (mapcar (lambda (spec) (plist-get (cdr spec) :key)) (nth 3 entry)))
+        (provider (nth 6 entry)))
+    (cl-flet ((args (bounds)
+                (let ((values (append bounds params)))
+                  (mapcar (lambda (key) (alist-get key values)) keys))))
+      (if (eq provider t)
+          (list :values
+                (vconcat
+                 (cl-loop for day in days
+                          for raw = (apply (nth 1 entry) (args day))
+                          for result = (deterred-indicator--normalize-result raw)
+                          for value = (plist-get result :value)
+                          unless (and (memq (plist-get result :kind) '(bar obj))
+                                      (or (null value) (deterred-indicator--finite-number-p value)))
+                          do (error "Daily scalar must be numeric or unknown on %s"
+                                    (format-time-string "%F" (alist-get 'start-date day)))
+                          collect value)))
+        (deterred-indicator--expand-daily-series (apply provider (args range)) index)))))
+
+(defun deterred-indicator-query--evaluate-daily (indicators)
+  "Calculate one calendar per filter set of INDICATORS."
+  (let* ((input (deterred-indicator-group-params (deterred-indicator-query--daily-dates)))
+         (days (deterred-indicator--date-intervals
+                (alist-get 'start-date input) (alist-get 'end-date input) "1d"))
+         (start (alist-get 'start-date (car days)))
+         (end (alist-get 'end-date (car (last days))))
+         (range (list (cons 'start-date start) (cons 'end-date end)))
+         (dates (vconcat (mapcar (lambda (day) (format-time-string "%F" (alist-get 'start-date day))) days)))
+         (index (make-hash-table :test #'equal))
+         sections)
+    (cl-loop for i from 0 for date across dates do (puthash date i index))
+    (dolist (key indicators)
+      (let ((entry (assq key deterred-indicators)) rows)
+        (cl-loop for set in (deterred-indicator-query--filter-sets key) for n from 1 do
+                 (let* ((name (deterred-indicator-group-name set))
+                        (series (condition-case err
+                                    (deterred-indicator--daily-series
+                                     entry (deterred-indicator-group-params set) range days index)
+                                  (error (list :error (error-message-string err))))))
+                   (push (plist-put series :name (if (string-blank-p (or name "")) (format "Set %d" n) name))
+                         rows)))
+        (push (list :key key :title (deterred-indicator--title entry)
+                    :group (deterred-indicator--group entry)
+                    :daily-thresholds (copy-sequence (deterred-indicator--daily-thresholds entry))
+                    :rows (nreverse rows))
+              sections)))
+    (list :dates dates :offset (mod (1- (decoded-time-weekday (decode-time start))) 7)
+          :sections (nreverse sections))))
+
 (defun deterred-indicator-query--ensure-param-groups (params)
   "Assign previously unseen parameter keys from PARAMS to the first pivot.
 
@@ -1122,17 +1290,26 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
                       (list key)))))))
 
 (defun deterred-indicator-query--prepare-params ()
-  "Resolve the current query's parameters and initialize group assignments.
-
-Return the parameter alist from `deterred-indicator--resolve-params'
-for `deterred-indicator-query--active-indicators'.  Assign newly
-encountered keys with `deterred-indicator-query--ensure-param-groups'.
-
-See `deterred-indicator-aggregate-params' for normal and pivot groups."
-  (let ((params (deterred-indicator--resolve-params
-                 (deterred-indicator-query--active-indicators))))
-    (deterred-indicator-query--ensure-param-groups params)
-    params))
+  "Resolve fields for the current view, retaining them across view switches.
+Normal uses one shared list of fields and assigns them to pivots.
+Daily returns each indicator's own filter fields or its source error."
+  (let* ((keys (deterred-indicator-query--active-indicators))
+         (cached (alist-get deterred-indicator-query--view deterred-indicator-query--option-cache)))
+    (if (and deterred-indicator-query--reuse-options cached (equal keys (car cached)))
+        (cdr cached)
+      (let ((params
+             (if (eq deterred-indicator-query--view 'daily)
+                 (cl-loop for key in keys collect
+                          (cons key (condition-case err
+                                        (seq-remove (lambda (field) (memq (car field) '(start-date end-date)))
+                                                    (deterred-indicator--resolve-params (list key)))
+                                      (error (error-message-string err)))))
+               (let ((fields (deterred-indicator--resolve-params keys)))
+                 (deterred-indicator-query--ensure-param-groups fields)
+                 fields))))
+        (setf (alist-get deterred-indicator-query--view deterred-indicator-query--option-cache)
+              (cons keys params))
+        params))))
 
 (defun deterred-indicator-query--add-pivot ()
   "Append an empty pivot to `deterred-indicator-pivot-groups'.
@@ -1455,6 +1632,16 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
                            (deterred-indicator-query--refresh-params))
                  label))
 
+(defun deterred-indicator-query--render-group-name (group)
+  "Insert an editable name field owned by GROUP."
+  (widget-create
+   'editable-field :format "Name: %v\n" :size 30
+   :value (string-trim (or (deterred-indicator-group-name group) ""))
+   :deterred-indicator-group group :deterred-indicator-role 'group-name
+   :notify (lambda (widget &rest _)
+             (setf (deterred-indicator-group-name group)
+                   (string-trim (widget-value widget))))))
+
 (defun deterred-indicator-query--render-group (pivot group index params)
   "Render normal GROUP within PIVOT using parameter definitions PARAMS.
 
@@ -1471,13 +1658,7 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
            (deterred-format "\n" (f-h3 (format "Group %d" index)) "\n")
            'deterred-indicator-heading (list 'group (deterred-indicator-group-id group))
            'rear-nonsticky '(deterred-indicator-heading)))
-  (widget-create
-   'editable-field :format "Name: %v\n" :size 30
-   :value (string-trim (or (deterred-indicator-group-name group) ""))
-   :deterred-indicator-group group :deterred-indicator-role 'group-name
-   :notify (lambda (widget &rest _)
-             (setf (deterred-indicator-group-name group)
-                   (string-trim (widget-value widget)))))
+  (deterred-indicator-query--render-group-name group)
   (let ((delete (deterred-indicator-query--change-button
                  "Delete group" #'deterred-indicator-query--delete-group pivot group)))
     (unless (cdr (deterred-indicator-pivot-group-groups pivot))
@@ -1524,6 +1705,30 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
            (deterred-indicator-query--render-group
             pivot group group-index params)))
 
+(defun deterred-indicator-query--render-daily-sets (params)
+  "Insert independently editable filter sets using each indicator's PARAMS."
+  (pcase-dolist (`(,key . ,fields) params)
+    (let* ((entry (assq key deterred-indicators))
+           (sets (deterred-indicator-query--filter-sets key)))
+      (insert (deterred-format (f-h2 (concat (deterred-indicator--group entry) ": "
+                                             (deterred-indicator--title entry)))) "\n")
+      (deterred-indicator-query--change-button "Add filter set" #'deterred-indicator-query--add-set key)
+      (insert "\n")
+      (cl-loop for set in sets for n from 1 do
+               (insert (propertize (deterred-format (f-h3 (format "Filter set %d" n)))
+                                   'deterred-indicator-heading (list 'set (deterred-indicator-group-id set)))
+                       "\n")
+               (deterred-indicator-query--render-group-name set)
+               (when (cdr sets)
+                 (deterred-indicator-query--change-button "Delete filter set"
+                                                         #'deterred-indicator-query--delete-set key set)
+                 (insert "\n"))
+               (if (stringp fields)
+                   (insert (propertize fields 'face 'error) "\n")
+                 (dolist (param fields)
+                   (deterred-indicator-query--render-param set param)
+                   (insert "\n")))))))
+
 (defun deterred-indicator-query--render-params-1 (params)
   "Render the contents of the Params section using definitions PARAMS.
 
@@ -1540,13 +1745,15 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
                  (let ((widget (apply create args)))
                    (push widget deterred-indicator-query--params-widgets)
                    widget))))
-      (deterred-indicator-query--render-assignments params)
-      (deterred-indicator-query--change-button
-       "Add pivot group" #'deterred-indicator-query--add-pivot)
-      (insert "\n")
-      (cl-loop for pivot in deterred-indicator-pivot-groups
-               for index from 1 do
-               (deterred-indicator-query--render-pivot pivot index params)))
+      (if (eq deterred-indicator-query--view 'daily)
+          (deterred-indicator-query--render-daily-sets params)
+        (deterred-indicator-query--render-assignments params)
+        (deterred-indicator-query--change-button
+         "Add pivot group" #'deterred-indicator-query--add-pivot)
+        (insert "\n")
+        (cl-loop for pivot in deterred-indicator-pivot-groups
+                 for index from 1 do
+                 (deterred-indicator-query--render-pivot pivot index params))))
     (setq deterred-indicator-query--params-range (cons start (point-marker)))))
 
 (defun deterred-indicator-query--render-params ()
@@ -1655,6 +1862,46 @@ The checkbox changes display scales without evaluating indicators."
        deterred-indicator-query--results-widgets)
       (insert " Normalize\n"))))
 
+(defun deterred-indicator-query--sort-sections (sections)
+  "Return SECTIONS in case-insensitive group and title order."
+  (seq-sort-by
+   (lambda (section)
+     (downcase (or (plist-get section :group)
+                   (deterred-indicator--group (assq (plist-get section :key) deterred-indicators)))))
+   #'string<
+   (seq-sort-by (lambda (section) (downcase (plist-get section :title))) #'string< sections)))
+
+(defun deterred-indicator-query--render-calendars (results)
+  "Insert daily RESULTS using the dates and scales of the executed query."
+  (insert (deterred-format "\n" (f-h1 "Results") "\n"))
+  (unless results (insert "No results yet. Press Execute to evaluate the selected indicators.\n"))
+  (cl-loop
+   for section in (deterred-indicator-query--sort-sections (plist-get results :sections))
+   for index from 0
+   for (positive negative) = (deterred-indicator-calendar--palette index)
+   do (deterred-indicator-query--render-result-heading section)
+   (let* ((deterred-indicator-calendar-positive-colors positive)
+          (deterred-indicator-calendar-negative-colors negative)
+          (thresholds (if (plist-member section :daily-thresholds)
+                          (plist-get section :daily-thresholds)
+                        (deterred-indicator--daily-thresholds
+                         (assq (plist-get section :key) deterred-indicators))))
+          (bands (deterred-indicator-calendar--fixed-bands thresholds))
+          (rows (plist-get section :rows))
+          (scales (deterred-indicator-calendar--scales rows))
+          labeled)
+     (dolist (row rows)
+       (insert (deterred-format (f-h3 (plist-get row :name))) "\n")
+       (if-let ((error (plist-get row :error)))
+           (insert (propertize error 'face 'error) "\n")
+         (let* ((unit (plist-get row :unit))
+                (bounds (gethash unit scales)))
+           (unless (member unit labeled)
+             (deterred-indicator-calendar--legend bounds unit bands)
+             (push unit labeled))
+           (deterred-indicator-calendar--render
+            (plist-get results :dates) (plist-get results :offset) row bounds bands)))))))
+
 (defun deterred-indicator-query--render-results (results)
   "Insert the Results section for evaluated RESULTS.
 
@@ -1667,15 +1914,7 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
   (if (null results)
       (insert "No results yet. Press Execute to evaluate the selected indicators.\n")
     (let ((first t)
-          ;; Stable group sorting retains the alphabetical title order.
-          (sections (seq-sort-by
-                     (lambda (section)
-                       (downcase (or (plist-get section :group)
-                                     (deterred-indicator--group
-                                      (assq (plist-get section :key) deterred-indicators)))))
-                     #'string<
-                     (seq-sort-by (lambda (section) (downcase (plist-get section :title)))
-                                  #'string< results))))
+          (sections (deterred-indicator-query--sort-sections results)))
       (dolist (section sections)
         (unless first (insert "\n"))
         (setq first nil)
@@ -1722,7 +1961,9 @@ widgets, query controls, normalization choices and heading folds intact."
             (set-marker (cdr range) nil))
         (goto-char (point-max)))
       (let ((start (point-marker)))
-        (deterred-indicator-query--render-results deterred-indicator-query--results)
+        (if (eq deterred-indicator-query--view 'daily)
+            (deterred-indicator-query--render-calendars deterred-indicator-query--results)
+          (deterred-indicator-query--render-results deterred-indicator-query--results))
         (setq deterred-indicator-query--results-range (cons start (point-marker))))
       (widget-setup)
       (deterred-indicator-query--restore-fold-state folds))))
@@ -1730,18 +1971,20 @@ widgets, query controls, normalization choices and heading folds intact."
 (defun deterred-indicator-query-execute ()
   "Evaluate the current indicator query and display its results.
 
-Evaluate each selected indicator once per combination returned by
-`deterred-indicator-aggregate-params', then refresh only the Results
-section.  Parameter edits take effect on the next execution."
+Daily evaluates each indicator's filter sets over the shared date range.
+Normal compares the combinations from `deterred-indicator-aggregate-params'.
+Edits take effect on the next execution."
   (interactive)
   (let ((indicators (deterred-indicator-query--active-indicators)))
     (unless indicators (user-error "Select at least one indicator"))
-    (let* ((params (deterred-indicator--resolve-params indicators))
-           (_ (deterred-indicator-query--ensure-param-groups params))
-           (combinations (deterred-indicator-aggregate-params
-                          deterred-indicator-pivot-groups (mapcar #'car params) params)))
-      (setq deterred-indicator-query--results
-            (deterred-indicator--evaluate indicators combinations)))
+    (setq deterred-indicator-query--results
+          (if (eq deterred-indicator-query--view 'daily)
+              (deterred-indicator-query--evaluate-daily indicators)
+            (let* ((params (deterred-indicator--resolve-params indicators))
+                   (_ (deterred-indicator-query--ensure-param-groups params))
+                   (combinations (deterred-indicator-aggregate-params
+                                  deterred-indicator-pivot-groups (mapcar #'car params) params)))
+              (deterred-indicator--evaluate indicators combinations))))
     (deterred-indicator-query--refresh-results)))
 
 (defun deterred-indicator-query--set-bar-width (widget &rest _)
@@ -1813,10 +2056,11 @@ the group checklist, also stored in `deterred-indicator-query--group-widget'."
       (when (member group deterred-indicator-groups-enabled)
         (insert (deterred-format "\n" (f-h2 (concat group ": Indicators")) "\n"))
         (let* ((indicators (seq-sort-by
-                           (lambda (indicator) (downcase (nth 2 indicator))) #'string<
+                           (lambda (indicator) (downcase (deterred-indicator--title indicator))) #'string<
                            (seq-filter
                             (lambda (indicator)
-                              (equal group (deterred-indicator--group indicator)))
+                              (and (deterred-indicator--available-p indicator deterred-indicator-query--view)
+                                   (equal group (deterred-indicator--group indicator))))
                             deterred-indicators)))
                (keys (mapcar #'car indicators))
                (widget
@@ -1831,7 +2075,7 @@ the group checklist, also stored in `deterred-indicator-query--group-widget'."
                                         (widget-value widget)))
                                  (deterred-indicator-query--refresh-params))
                        (mapcar (lambda (indicator)
-                                 `(item :tag ,(nth 2 indicator) ,(car indicator)))
+                                 `(item :tag ,(deterred-indicator--title indicator) ,(car indicator)))
                                indicators))))
           (push (cons group widget) deterred-indicator-query--indicator-widgets)
           (push widget deterred-indicator-query--controls-widgets))))
@@ -1858,10 +2102,28 @@ the group checklist, also stored in `deterred-indicator-query--group-widget'."
   '(deterred-indicator-bar-width deterred-indicator-timeline-interval)
   "Query controls preserved by `deterred-indicator-query-export'.")
 
+(defun deterred-indicator-query--visible-state ()
+  "Return live selection and display state for the current view."
+  (list :indicators deterred-indicators-enabled :groups deterred-indicator-groups-enabled
+        :results deterred-indicator-query--results :folds deterred-indicator-query--folds))
+
+(defun deterred-indicator-query--show-state (state)
+  "Install the selections, cached results and folds from STATE."
+  (setq deterred-indicators-enabled (plist-get state :indicators)
+        deterred-indicator-groups-enabled (plist-get state :groups)
+        deterred-indicator-query--results (plist-get state :results)
+        deterred-indicator-query--folds (plist-get state :folds)))
+
+(defun deterred-indicator-query--group-state (group)
+  "Return the portable name and parameter values of GROUP."
+  (list :name (deterred-indicator-group-name group) :params (deterred-indicator-group-params group)))
+
 (defun deterred-indicator-query--state ()
   "Return the current query as a readable plist with these keys:
-- `:version' - the saved query format version, currently 1;
-- `:indicators' - selected indicator keys, including disabled groups;
+- `:version' - the saved query format version, currently 2;
+- `:view' - either normal or daily;
+- `:daily' - daily selections, inclusive date range and per-indicator sets;
+- `:indicators' - selected Normal indicator keys, including disabled groups;
 - `:groups' - enabled indicator group names;
 - `:pivots' - ordered parameter pivots, each with these keys:
   - `:keys' - parameter symbols assigned to the pivot;
@@ -1872,21 +2134,38 @@ the group checklist, also stored in `deterred-indicator-query--group-widget'."
 Include inactive parameters and cached values.  Exclude evaluated
 results and live widgets.  See `deterred-indicator-aggregate-params'
 for the distinction between normal and pivot parameter groups."
-  (copy-tree
-   (list :version 1 :indicators deterred-indicators-enabled
-         :groups deterred-indicator-groups-enabled
-         :pivots (mapcar
-                  (lambda (pivot)
-                    (list :keys (deterred-indicator-pivot-group-keys pivot)
-                          :groups (mapcar
-                                   (lambda (group)
-                                     (list :name (deterred-indicator-group-name group)
-                                           :params (deterred-indicator-group-params group)))
-                                   (deterred-indicator-pivot-group-groups pivot))))
-                  deterred-indicator-pivot-groups)
-         :settings (mapcar (lambda (variable) (cons variable (symbol-value variable)))
-                           deterred-indicator-query--setting-variables)
-         :normalize deterred-indicator-query--normalized-indicators)))
+  (let* ((active (deterred-indicator-query--visible-state))
+         (other deterred-indicator-query--other-view)
+         (daily (if (eq deterred-indicator-query--view 'daily) active other))
+         (normal (if (eq deterred-indicator-query--view 'daily) other active)))
+    (copy-tree
+     (list :version 2 :view deterred-indicator-query--view
+           :daily (list :groups (plist-get daily :groups) :indicators (plist-get daily :indicators)
+                        :range (when deterred-indicator-query--daily-range
+                                 (deterred-indicator-group-params deterred-indicator-query--daily-range))
+                        :sets (mapcar (lambda (entry)
+                                        (cons (car entry) (mapcar #'deterred-indicator-query--group-state
+                                                                  (cdr entry))))
+                                      deterred-indicator-query--daily-sets))
+           :indicators (plist-get normal :indicators) :groups (plist-get normal :groups)
+           :pivots (mapcar
+                    (lambda (pivot)
+                      (list :keys (deterred-indicator-pivot-group-keys pivot)
+                            :groups (mapcar #'deterred-indicator-query--group-state
+                                            (deterred-indicator-pivot-group-groups pivot))))
+                    deterred-indicator-pivot-groups)
+           :settings (mapcar (lambda (variable) (cons variable (symbol-value variable)))
+                             deterred-indicator-query--setting-variables)
+           :normalize deterred-indicator-query--normalized-indicators))))
+
+(defun deterred-indicator-query--read-group (group id)
+  "Validate saved GROUP and assign its fresh ID."
+  (let ((name (plist-get group :name)) (params (plist-get group :params)))
+    (unless (or (null name) (stringp name)) (user-error "Invalid group name"))
+    (unless (and (proper-list-p params)
+                 (seq-every-p (lambda (pair) (and (consp pair) (symbolp (car pair)))) params))
+      (user-error "Invalid group parameters"))
+    (make-deterred-indicator-group :id id :name name :params (copy-tree params))))
 
 (defun deterred-indicator-query--read-pivots (pivots)
   "Recreate PIVOTS from the `:pivots' field of a saved query.
@@ -1910,14 +2189,8 @@ the current buffer.  See `deterred-indicator-query--state' for the format."
           :id (cl-incf next-id) :keys (copy-sequence assigned)
           :groups
           (mapcar
-           (lambda (group)
-             (let ((name (plist-get group :name)) (params (plist-get group :params)))
-               (unless (or (null name) (stringp name)) (user-error "Invalid group name"))
-               (unless (and (proper-list-p params)
-                            (seq-every-p (lambda (pair) (and (consp pair) (symbolp (car pair)))) params))
-                 (user-error "Invalid group parameters"))
-               (make-deterred-indicator-group :id (cl-incf next-id) :name name
-                                             :params (copy-tree params)))) groups)) result)))
+           (lambda (group) (deterred-indicator-query--read-group group (cl-incf next-id)))
+           groups)) result)))
     (cons next-id (nreverse result))))
 
 (defun deterred-indicator-query-export ()
@@ -1946,34 +2219,54 @@ Return the export buffer."
 (defun deterred-indicator-query--render-main-controls (&optional preserve-groups)
   "Render the Controls section and return its indicator-group checklist.
 
-Bar width and Interval belong to this query.  Group toggles show
-separate indicator checklists; all active indicators share Params.
+The view switch precedes the daily date fields or normal display settings.
+Group toggles show indicator checklists for the active view.
 PRESERVE-GROUPS retains an explicitly empty group selection."
   (unless (or preserve-groups deterred-indicator-query--controls-range
               deterred-indicator-groups-enabled)
     (setq deterred-indicator-groups-enabled
           (delete-dups
            (delq nil (mapcar (lambda (key)
-                              (when-let ((indicator (assq key deterred-indicators)))
-                                (deterred-indicator--group indicator)))
-                            deterred-indicators-enabled)))))
+                               (when-let ((indicator (assq key deterred-indicators)))
+                                 (deterred-indicator--group indicator)))
+                             deterred-indicators-enabled)))))
   (insert (deterred-format (f-h1 "Controls") "\n"))
-  (widget-create 'editable-field
-                 :format "Bar width: %v\n" :size 6
-                 :value (number-to-string deterred-indicator-bar-width)
-                 :deterred-indicator-role 'bar-width
-                 :notify #'deterred-indicator-query--set-bar-width)
-  (setq deterred-indicator-query--interval-widget
-        (widget-create 'menu-choice
-                       :tag "Interval" :format "%[%t%]: %v\n"
-                       :value deterred-indicator-timeline-interval
-                       :deterred-indicator-role 'interval
-                       :notify #'deterred-indicator-query--set-interval
-                       '(const :tag "10 Minutes" 600)
-                       '(const :tag "15 Minutes" 900)
-                       '(const :tag "20 Minutes" 1200)
-                       '(const :tag "30 Minutes" 1800)
-                       '(const :tag "Hour" 3600)))
+  (let ((daily (eq deterred-indicator-query--view 'daily)))
+    (insert "View  ")
+    (dolist (view '(normal daily))
+      (let ((label (capitalize (symbol-name view))) (target view))
+        (if (eq view deterred-indicator-query--view)
+            (insert (propertize label 'face 'bold))
+          (widget-create 'push-button :deterred-indicator-role 'view-switch
+                         :notify (lambda (&rest _) (deterred-indicator-query--switch-view target))
+                         label))
+        (insert "  ")))
+    (insert "\n")
+    (if daily
+        (let ((range (deterred-indicator-query--daily-dates)))
+          (dolist (param '((start-date deterred-indicator-param-date-range
+                                       :key start-date :name "Start date" :kind from)
+                           (end-date deterred-indicator-param-date-range
+                                     :key end-date :name "End date" :kind to)))
+            (deterred-indicator-query--render-param range param)
+            (insert "\n"))
+          (insert "\n"))
+      (widget-create 'editable-field
+                     :format "Bar width: %v\n" :size 6
+                     :value (number-to-string deterred-indicator-bar-width)
+                     :deterred-indicator-role 'bar-width
+                     :notify #'deterred-indicator-query--set-bar-width)
+      (setq deterred-indicator-query--interval-widget
+            (widget-create 'menu-choice
+                           :tag "Interval" :format "%[%t%]: %v\n"
+                           :value deterred-indicator-timeline-interval
+                           :deterred-indicator-role 'interval
+                           :notify #'deterred-indicator-query--set-interval
+                           '(const :tag "10 Minutes" 600)
+                           '(const :tag "15 Minutes" 900)
+                           '(const :tag "20 Minutes" 1200)
+                           '(const :tag "30 Minutes" 1800)
+                           '(const :tag "Hour" 3600)))))
   (widget-create 'push-button :notify (lambda (&rest _) (deterred-indicator-query-export))
                  "Export query")
   (insert "\n")
@@ -1990,6 +2283,41 @@ PRESERVE-GROUPS retains an explicitly empty group selection."
 
 ;;; Query interface
 
+(defun deterred-indicator-query--draw (&optional preserve-groups)
+  "Draw the complete query.  PRESERVE-GROUPS keeps explicit empty selections."
+  (let ((folds deterred-indicator-query--folds))
+    (deterred-indicator-query--render-main-controls preserve-groups)
+    (deterred-indicator-query--render-params)
+    (deterred-indicator-query--render-actions)
+    (deterred-indicator-query--refresh-results)
+    (widget-setup)
+    (when folds (deterred-indicator-query--restore-fold-state folds))))
+
+(defun deterred-indicator-query--switch-view (view)
+  "Display VIEW in this query, retaining both views' inputs and results."
+  (unless (memq view '(normal daily)) (user-error "Unknown indicator view: %s" view))
+  (unless (eq view deterred-indicator-query--view)
+    (let ((other deterred-indicator-query--other-view)
+          (inhibit-read-only t)
+          (deterred-indicator-query--reuse-options t)
+          (position (point)))
+      (deterred-indicator-query--fold-state)
+      (setq deterred-indicator-query--other-view (deterred-indicator-query--visible-state)
+            deterred-indicator-query--view view)
+      (deterred-indicator-query--show-state other)
+      (mapc #'widget-delete (copy-sequence widget-field-list))
+      (remove-overlays)
+      (erase-buffer)
+      (setq deterred-indicator-query--params-range nil
+            deterred-indicator-query--results-range nil
+            deterred-indicator-query--controls-range nil
+            deterred-indicator-query--params-widgets nil
+            deterred-indicator-query--results-widgets nil
+            deterred-indicator-query--controls-widgets nil
+            deterred-indicator-query--interval-widget nil)
+      (deterred-indicator-query--draw t)
+      (goto-char (min position (point-max))))))
+
 (defun deterred-indicator-query--button-click (event)
   "Handle mouse EVENT, preserving point when a query toggle redraws widgets.
 Group and Normalize toggles replace text containing Emacs's saved point
@@ -2001,9 +2329,12 @@ handler returns, unless `widget-button-click-moves-point' is enabled."
           (when (and (window-live-p window) (not widget-button-click-moves-point))
             (with-current-buffer (window-buffer window)
               (let ((button (get-char-property (posn-point (event-start event)) 'button)))
-                (when (and (eq (car-safe button) 'checkbox)
-                           (or (eq (widget-get button :deterred-indicator-role) 'normalize)
-                               (eq (widget-get button :parent) deterred-indicator-query--group-widget)))
+                (when (and button
+                           (or (eq (widget-get button :deterred-indicator-role) 'view-switch)
+                               (and (eq (car-safe button) 'checkbox)
+                                    (or (eq (widget-get button :deterred-indicator-role) 'normalize)
+                                        (eq (widget-get button :parent)
+                                            deterred-indicator-query--group-widget)))))
                   (window-point window)))))))
     (unwind-protect
         (widget-button-click event)
@@ -2053,15 +2384,33 @@ See `deterred-indicator-aggregate-params' for normal and pivot groups."
         (list (deterred-indicator-query--new-pivot)))
   (outline-minor-mode 1))
 
+(defun deterred-indicator-query--read-daily-sets (sets next-id)
+  "Read saved daily SETS using fresh group IDs after NEXT-ID."
+  (let (result)
+    (dolist (entry sets)
+      (unless (and (consp entry) (cdr entry) (proper-list-p (cdr entry))
+                   (not (assq (car entry) result))
+                   (deterred-indicator--available-p (assq (car entry) deterred-indicators) 'daily))
+        (user-error "Invalid daily filter sets for %s" (car-safe entry)))
+      (push (cons (car entry)
+                  (mapcar (lambda (set) (deterred-indicator-query--read-group set (cl-incf next-id)))
+                          (cdr entry)))
+            result))
+    (cons next-id (nreverse result))))
+
 (defun deterred-indicator-query-restore (state)
   "Recreate saved query STATE in the current buffer.
 STATE follows `deterred-indicator-query--state'.  Indicator definitions
 must be registered.  Restore display settings buffer-locally, preserving
 the settings in other queries.  Press Execute to calculate results.
 Return the current buffer."
-  (unless (eq (plist-get state :version) 1) (user-error "Unsupported indicator query version"))
-  (dolist (key (plist-get state :indicators))
-    (unless (assq key deterred-indicators) (user-error "Unknown indicator: %s" key)))
+  (unless (memq (plist-get state :version) '(1 2)) (user-error "Unsupported indicator query version"))
+  (when (and (eq (plist-get state :version) 2) (not (memq (plist-get state :view) '(normal daily))))
+    (user-error "Invalid saved indicator view"))
+  (dolist (view '(normal daily))
+    (dolist (key (plist-get (if (eq view 'normal) state (plist-get state :daily)) :indicators))
+      (unless (deterred-indicator--available-p (assq key deterred-indicators) view)
+        (user-error "Unknown %s indicator: %s" view key))))
   (dolist (setting (plist-get state :settings))
     ;; Accept appearance settings in previously exported queries as well.
     (unless (memq (car setting)
@@ -2078,35 +2427,46 @@ Return the current buffer."
       ('deterred-indicator-timeline-interval
        (unless (memq (cdr setting) '(600 900 1200 1800 3600))
          (user-error "Unsupported timeline interval: %s" (cdr setting))))))
-  (let ((pivots (deterred-indicator-query--read-pivots (plist-get state :pivots)))
-        (configuration deterred-indicator-query--window-configuration)
-        (inhibit-read-only t))
+  (let* ((pivots (deterred-indicator-query--read-pivots (plist-get state :pivots)))
+         (daily (copy-tree (plist-get state :daily)))
+         (sets (deterred-indicator-query--read-daily-sets (plist-get daily :sets) (car pivots)))
+         (range (plist-get daily :range))
+         (normal (list :indicators (copy-sequence (plist-get state :indicators))
+                       :groups (copy-sequence (plist-get state :groups))))
+         (daily-active (and (eq (plist-get state :version) 2) (eq (plist-get state :view) 'daily)))
+         (configuration deterred-indicator-query--window-configuration)
+         (inhibit-read-only t))
+    (unless (and (proper-list-p range)
+                 (seq-every-p (lambda (pair)
+                                (and (consp pair) (memq (car pair) '(start-date end-date))
+                                     (or (null (cdr pair)) (integerp (cdr pair))))) range))
+      (user-error "Invalid daily date fields"))
     (deterred-indicator-query-mode)
     (remove-overlays)
     (erase-buffer)
     (setq deterred-indicator-query--window-configuration configuration
-          deterred-indicators-enabled (copy-sequence (plist-get state :indicators))
-          deterred-indicator-groups-enabled (copy-sequence (plist-get state :groups))
+          deterred-indicator-query--view (if daily-active 'daily 'normal)
+          deterred-indicator-query--other-view (if daily-active normal daily)
+          deterred-indicator-query--daily-range (when range (make-deterred-indicator-group :params range))
+          deterred-indicator-query--daily-sets (cdr sets)
           deterred-indicator-pivot-groups (cdr pivots)
-          deterred-indicator-query--next-id (car pivots)
+          deterred-indicator-query--next-id (car sets)
           deterred-indicator-query--normalized-indicators (copy-sequence (plist-get state :normalize)))
     (dolist (setting (plist-get state :settings))
       (set (make-local-variable (car setting)) (copy-tree (cdr setting))))
-    (deterred-indicator-query--render-main-controls t)
-    (deterred-indicator-query--render-params)
-    (deterred-indicator-query--render-actions)
-    (deterred-indicator-query--refresh-results)
-    (widget-setup)
+    (deterred-indicator-query--show-state (if daily-active daily normal))
+    (deterred-indicator-query--draw t)
     (goto-char (point-min))
     (current-buffer)))
 
 (defun deterred-indicator-query ()
   "Open the DETERRED indicator query interface in a full-width window.
 
-Select indicators and configure their parameters in normal and pivot
-groups.  The initial query has one pivot with one unnamed normal
-group.  See `deterred-indicator-aggregate-params' for the group model
-and the structure of the resulting parameter combinations.
+Switch to Daily for week-column calendars over one date range, with
+independent named filter sets per indicator.  Execute updates the
+calendars.  Hover over a day to inspect its value.  RET on a graphical
+calendar lets you choose a date; RET on a text cell describes that day.
+Normal compares parameter groups as in `deterred-indicator-aggregate-params'.
 Use `deterred-indicator-query-quit' to restore the previous window layout."
   (interactive)
   (let ((buffer (generate-new-buffer "*DETERRED Indicators*"))
@@ -2115,11 +2475,7 @@ Use `deterred-indicator-query-quit' to restore the previous window layout."
     (with-current-buffer buffer
       (deterred-indicator-query-mode)
       (setq deterred-indicator-query--window-configuration configuration)
-      (deterred-indicator-query--render-main-controls)
-      (deterred-indicator-query--render-params)
-      (deterred-indicator-query--render-actions)
-      (deterred-indicator-query--refresh-results)
-      (widget-setup)
+      (deterred-indicator-query--draw)
       (goto-char (point-min)))
     (pop-to-buffer buffer '(display-buffer-full-frame))))
 

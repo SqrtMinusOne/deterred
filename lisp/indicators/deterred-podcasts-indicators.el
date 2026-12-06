@@ -15,6 +15,21 @@
 
 (require 'deterred-indicator-data)
 
+(defun deterred-podcasts-indicators--query (select start end feeds languages &optional group)
+  "Select played episode snapshots by last-played date, feed and language.
+SELECT and GROUP are SQL expressions supplied by the indicator."
+  (deterred-indicator-data--range start end nil)
+  (deterred-db-select-template
+   (deterred-db--init)
+   (concat "SELECT " select "
+            FROM podcasts_listened pl JOIN podcasts_feed pf ON pf.id = pl.feed_id
+            WHERE pl.played_duration > 0
+            [[AND pl.timestamp >= :start]] [[AND pl.timestamp <= :end]]
+            [[AND pl.feed_id IN :feeds]]
+            [[AND coalesce(nullif(pf.language, ''), 'Unknown') IN :languages]]"
+           (when group (concat " GROUP BY " group)))
+   `((:start . ,start) (:end . ,end) (:feeds . ,feeds) (:languages . ,languages))))
+
 (defun deterred-podcasts-indicators--result
     (kind start end feeds languages &optional top)
   "Return podcast result KIND for START, END, FEEDS and LANGUAGES.
@@ -23,26 +38,16 @@ TOP limits breakdowns.  Return an indicator result plist containing
 hours, a count of played episodes, or an alist of category hours.
 KIND `weekly-episodes' averages played episodes over all calendar dates
 in the selected or inferred range, including dates without listening."
-  (deterred-indicator-data--range start end nil)
   (let* ((dimension (pcase kind
                       ('feed "pf.title || ' (' || pf.id || ')'")
                       ('language "coalesce(nullif(pf.language, ''), 'Unknown')")))
-         (rows
-          (deterred-db-select-template
-           (deterred-db--init)
-           (concat "SELECT "
-                   (if dimension (concat dimension ", sum(pl.played_duration)")
-                     (pcase kind
-                       ('episodes "count(*)")
-                       ('weekly-episodes "count(*), min(pl.timestamp), max(pl.timestamp)")
-                       (_ "coalesce(sum(pl.played_duration), 0)")))
-                   " FROM podcasts_listened pl JOIN podcasts_feed pf ON pf.id = pl.feed_id
-                     WHERE pl.played_duration > 0
-                     [[AND pl.timestamp >= :start]] [[AND pl.timestamp <= :end]]
-                     [[AND pl.feed_id IN :feeds]]
-                     [[AND coalesce(nullif(pf.language, ''), 'Unknown') IN :languages]]"
-                   (when dimension (concat " GROUP BY " dimension)))
-           `((:start . ,start) (:end . ,end) (:feeds . ,feeds) (:languages . ,languages)))))
+         (rows (deterred-podcasts-indicators--query
+                (if dimension (concat dimension ", sum(pl.played_duration)")
+                  (pcase kind
+                    ('episodes "count(*)")
+                    ('weekly-episodes "count(*), min(pl.timestamp), max(pl.timestamp)")
+                    (_ "coalesce(sum(pl.played_duration), 0)")))
+                start end feeds languages dimension)))
     (if dimension (deterred-indicator-data--stack rows top 3600.0)
       (if (eq kind 'weekly-episodes)
           (deterred-indicator-data--average
@@ -50,11 +55,32 @@ in the selected or inferred range, including dates without listening."
         (deterred-indicator-data--bar
          (if (eq kind 'episodes) (caar rows) (/ (caar rows) 3600.0)))))))
 
+(defun deterred-podcasts-indicators--daily-hours (start end feeds languages)
+  "Attribute cumulative recorded episode hours to the last-played date."
+  (deterred-indicator-data--daily-rows
+   (deterred-podcasts-indicators--query
+    "date(pl.timestamp, 'unixepoch', 'localtime'), sum(pl.played_duration) / 3600.0"
+    start end feeds languages "1")
+   0 "hours"))
+
+(defun deterred-podcasts-indicators--daily-episodes (start end feeds languages)
+  "Count played episode snapshots, including partial plays, by last-played date."
+  (deterred-indicator-data--daily-rows
+   (deterred-podcasts-indicators--query
+    "date(pl.timestamp, 'unixepoch', 'localtime'), count(*)"
+    start end feeds languages "1")
+   0 "episodes"))
+
 (defmacro deterred-podcasts-indicators--define (name title kind &optional stacked)
   "Define podcast indicator NAME with TITLE and KIND.
 With STACKED, expose the Top N parameter."
   `(deterred-indicator-define ,name
      :title ,title :group "Podcasts"
+     ,@(pcase kind
+         ('hours '(:daily deterred-podcasts-indicators--daily-hours
+                   :daily-title "Recorded podcast hours by last-played date"))
+         ('episodes '(:daily deterred-podcasts-indicators--daily-episodes
+                      :daily-title "Played episodes by last-played date")))
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)

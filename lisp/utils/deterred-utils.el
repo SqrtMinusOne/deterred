@@ -87,20 +87,18 @@ defaults to comma, can be set to semicolon or other."
    :object-type 'alist))
 
 (defun deterred-utils-ts-to-day-start (&optional timestamp)
-  "Move TIMESTAMP to start of day."
-  (let ((time (decode-time timestamp)))
-    (setf (decoded-time-second time) 0
-          (decoded-time-minute time) 0
-          (decoded-time-hour time) 0)
-    (time-convert (encode-time time) 'integer)))
+  "Return local midnight on TIMESTAMP's date, as Unix seconds."
+  (let ((date (decode-time timestamp)))
+    (time-convert (encode-time 0 0 0 (decoded-time-day date)
+                               (decoded-time-month date) (decoded-time-year date))
+                  'integer)))
 
 (defun deterred-utils-ts-to-day-end (&optional timestamp)
-  "Move TIMESTAMP to start of day."
-  (let ((time (decode-time timestamp)))
-    (setf (decoded-time-second time) 59
-          (decoded-time-minute time) 59
-          (decoded-time-hour time) 23)
-    (time-convert (encode-time time) 'integer)))
+  "Return the last second of TIMESTAMP's local calendar date."
+  (let ((date (decode-time timestamp)))
+    (1- (time-convert (encode-time 0 0 0 (1+ (decoded-time-day date))
+                                   (decoded-time-month date) (decoded-time-year date))
+                      'integer))))
 
 (defun deterred-utils-get-this-day (start &optional today)
   "Get TODAY on all years since START.

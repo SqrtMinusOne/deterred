@@ -11,17 +11,17 @@
 
 ;;; Code:
 
-(require 'deterred-db)
-(require 'deterred-indicator)
+(require 'deterred-indicator-data)
 
-(defun deterred-org-roam-indicators--count (kind start end)
+(defun deterred-org-roam-indicators--count (kind start end &optional daily)
   "Return a note-count bar for KIND between START and END.
 
 KIND is `created', `revised', `deleted', or `stock'.  START and END
 are optional inclusive Unix timestamps.  For `stock', ignore START
 and use the current time when END is nil.
 
-Return a plist with `:kind' `bar' and numeric `:value'."
+With DAILY, group creation, revision or deletion counts by calendar
+date.  Otherwise return a bar with a numeric value."
   (if (eq kind 'stock)
       (setq start nil end (or end (time-convert nil 'integer)))
     (when (and start end (> start end))
@@ -37,32 +37,78 @@ Return a plist with `:kind' `bar' and numeric `:value'."
               "SELECT count(*) FROM org_roam_node
                WHERE timestamp <= ?
                  AND (timestamp_deleted IS NULL OR timestamp_deleted > ?)"
-            (concat
+            (concat "SELECT "
+             (when daily (format "date(%s, 'unixepoch', 'localtime'), " column))
              (if (eq kind 'revised)
-                 "SELECT count(DISTINCT n.id) FROM org_roam_node n
+                 "count(DISTINCT n.id) FROM org_roam_node n
                   JOIN org_roam_node_modification m ON n.id = m.node_id
                   WHERE m.timestamp != n.timestamp"
-               (format "SELECT count(*) FROM org_roam_node n WHERE %s IS NOT NULL" column))
+               (format "count(*) FROM org_roam_node n WHERE %s IS NOT NULL" column))
              (when start (format " AND %s >= ?" column))
-             (when end (format " AND %s <= ?" column)))))
+             (when end (format " AND %s <= ?" column))
+             (when daily " GROUP BY 1"))))
          (values (if (eq kind 'stock) (list end end)
                    (append (when start (list start)) (when end (list end))))))
-    (list :kind 'bar :value (caar (sqlite-select (deterred-db--init) query values)))))
+    (let ((rows (sqlite-select (deterred-db--init) query values)))
+      (if daily (deterred-indicator-data--daily-rows rows 0 "notes")
+        (list :kind 'bar :value (caar rows))))))
+
+(defun deterred-org-roam-indicators--daily-created (start end)
+  "Count notes created per day between START and END."
+  (deterred-org-roam-indicators--count 'created start end t))
+
+(defun deterred-org-roam-indicators--daily-revised (start end)
+  "Count distinct notes revised per day between START and END."
+  (deterred-org-roam-indicators--count 'revised start end t))
+
+(defun deterred-org-roam-indicators--daily-deleted (start end)
+  "Count notes deleted per day between START and END."
+  (deterred-org-roam-indicators--count 'deleted start end t))
+
+(defun deterred-org-roam-indicators--daily-stock (start end)
+  "Count notes present at the end of each local day between START and END."
+  (let* ((days (deterred-indicator--date-intervals start end "1d"))
+         ;; Count older, still-open notes on the first date.  Subsequent
+         ;; dates need only creation and deletion deltas.
+         (changes (sqlite-select
+                   (deterred-db--init)
+                   "WITH spans AS (
+                      SELECT max(timestamp, ?1) AS opened, timestamp_deleted AS closed
+                      FROM org_roam_node WHERE timestamp <= ?2
+                        AND (timestamp_deleted IS NULL
+                             OR (timestamp_deleted >= ?1 AND timestamp_deleted > timestamp))
+                    ), changes AS (
+                      SELECT opened AS instant, 1 AS delta FROM spans UNION ALL
+                      SELECT closed, -1 FROM spans WHERE closed <= ?2
+                    )
+                    SELECT date(instant, 'unixepoch', 'localtime'), sum(delta)
+                    FROM changes GROUP BY 1 ORDER BY 1" (list start end)))
+         (stock 0)
+         rows)
+    (dolist (day days)
+      (let ((date (deterred-indicator-data--date (alist-get 'start-date day))))
+        (when (equal date (caar changes)) (cl-incf stock (cadr (pop changes))))
+        (push (list date stock) rows)))
+    (deterred-indicator-data--daily-rows (nreverse rows) 0 "notes")))
 
 (deterred-indicator-define org-roam-created
   :title "Notes created" :group "Org Roam"
+  :daily deterred-org-roam-indicators--daily-created
   :body (deterred-org-roam-indicators--count 'created start-date end-date))
 
 (deterred-indicator-define org-roam-revised
   :title "Notes revised" :group "Org Roam"
+  :daily deterred-org-roam-indicators--daily-revised
   :body (deterred-org-roam-indicators--count 'revised start-date end-date))
 
 (deterred-indicator-define org-roam-deleted
   :title "Notes deleted" :group "Org Roam"
+  :daily deterred-org-roam-indicators--daily-deleted
   :body (deterred-org-roam-indicators--count 'deleted start-date end-date))
 
 (deterred-indicator-define org-roam-stock
   :title "Notes at period end" :group "Org Roam"
+  :daily deterred-org-roam-indicators--daily-stock :daily-title "Notes at day end"
   :body (deterred-org-roam-indicators--count 'stock start-date end-date))
 
 (provide 'deterred-org-roam-indicators)

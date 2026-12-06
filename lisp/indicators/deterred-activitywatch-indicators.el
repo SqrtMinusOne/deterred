@@ -38,7 +38,7 @@
 
 (require 'calendar)
 (require 'deterred-db)
-(require 'deterred-indicator)
+(require 'deterred-indicator-data)
 (require 'deterred-locations)
 
 (defun deterred-activitywatch-indicators--options (kind)
@@ -291,7 +291,37 @@ establish a range, return an empty `:value'."
                               collect (list (* i interval) (* (1+ i) interval)
                                             (/ (float count) (/ (- upper lower) 86400)))))))))
 
+(defun deterred-activitywatch-indicators--daily (start end hostnames apps share)
+  "Return daily hours or application SHARE for selected HOSTNAMES and APPS."
+  (let* ((app-predicate (deterred-activitywatch-indicators--in "app" apps))
+         (selected (if app-predicate
+                       (concat "SUM(CASE WHEN 1=1" app-predicate
+                               " THEN total_duration ELSE 0 END)")
+                     "SUM(total_duration)"))
+         (expression (if share
+                         (concat "COALESCE(100.0 * " selected
+                                 " / NULLIF(SUM(total_duration), 0), 0)")
+                       (concat selected " / 3600.0"))))
+    (deterred-indicator-data--daily-rows
+     (sqlite-select (deterred-db--init)
+                    (concat "SELECT day, " expression
+                            " FROM activitywatch_currentwindow_agg WHERE day BETWEEN ? AND ?"
+                            (deterred-activitywatch-indicators--in "hostname" hostnames)
+                            " GROUP BY day ORDER BY day")
+                    (append apps (list (deterred-activitywatch-indicators--date start)
+                                       (deterred-activitywatch-indicators--date end)) hostnames))
+     0 (if share "%" "hours"))))
+
+(defun deterred-activitywatch-indicators--daily-hours (start end hostnames apps)
+  "Return selected application hours by recorded day."
+  (deterred-activitywatch-indicators--daily start end hostnames apps nil))
+
+(defun deterred-activitywatch-indicators--daily-share (start end hostnames apps)
+  "Return selected applications' percentage of all application time by day."
+  (deterred-activitywatch-indicators--daily start end hostnames apps t))
+
 (deterred-indicator-define activitywatch-hours
+  :daily deterred-activitywatch-indicators--daily-hours
   :title "Application time (hours)" :group "ActivityWatch"
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
@@ -358,6 +388,7 @@ establish a range, return an empty `:value'."
           start-date end-date activitywatch-hostnames activitywatch-apps 'hostname)))
 
 (deterred-indicator-define activitywatch-app-share
+  :daily deterred-activitywatch-indicators--daily-share
   :title "Selected applications' share (%)" :group "ActivityWatch"
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
