@@ -48,11 +48,12 @@ internal SQL expression DAILY-AGGREGATE, return (DATE VALUE) rows."
   (deterred-indicator-data--daily-rows
    (deterred-transport-indicators--rows start end sources modes routes "avg(cost)") nil "RUB"))
 
-(defmacro deterred-transport-indicators--define (name title stacked body &optional daily)
-  "Define Transport indicator NAME with TITLE and filtered BODY.
+(defmacro deterred-transport-indicators--define (name title description stacked body &optional daily)
+  "Define Transport indicator NAME with TITLE, DESCRIPTION and filtered BODY.
 When STACKED is non-nil, add a Top N parameter.  DAILY is a daily evaluator."
-  (declare (indent 3))
-  `(deterred-indicator-define ,name :title ,title :group "Transport" :daily ,daily
+  (declare (indent 4))
+  `(deterred-indicator-define ,name :title ,title :description ,description
+     :group "Transport" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -70,33 +71,59 @@ When STACKED is non-nil, add a Top N parameter.  DAILY is a daily evaluator."
                        start-date end-date transport-sources transport-modes transport-routes)))
              ,body)))
 
-(deterred-transport-indicators--define transport-trips "Trips" nil
+(deterred-transport-indicators--define transport-trips "Trips"
+    "Counts imported trip records, including those with unknown fares.
+Daily groups trips by local date and gives zero on days without trips."
+    nil
   (deterred-indicator-data--bar (length rows))
   deterred-transport-indicators--daily-trips)
 
-(deterred-transport-indicators--define transport-weekly-trips "Average weekly trips" nil
+(deterred-transport-indicators--define transport-weekly-trips "Average weekly trips"
+    "Multiplies the trip count by seven and divides by all calendar days,
+including days without trips. Missing bounds use the first and last
+matching trip dates."
+    nil
   (deterred-indicator-data--average (length rows) start-date end-date (mapcar #'car rows) 7))
 
-(deterred-transport-indicators--define transport-cost "Transport cost (RUB)" nil
+(deterred-transport-indicators--define transport-cost "Transport cost (RUB)"
+    "Sums known fares in rubles for the range or each local date.
+Missing fares can make the total incomplete. A period without any
+known fares has an unknown cost."
+    nil
   (let ((costs (delq nil (mapcar #'caddr rows))))
     (deterred-indicator-data--bar (when costs (apply #'+ costs))))
   deterred-transport-indicators--daily-cost)
 
-(deterred-transport-indicators--define transport-average-fare "Average fare (RUB)" nil
+(deterred-transport-indicators--define transport-average-fare "Average fare (RUB)"
+    "Averages known fares in rubles per trip, excluding trips without
+a recorded fare. Daily computes this average separately for each local
+date and leaves dates without known fares blank."
+    nil
   (let ((costs (delq nil (mapcar #'caddr rows))))
     (deterred-indicator-data--bar (when costs (/ (apply #'+ costs) (float (length costs))))))
   deterred-transport-indicators--daily-fare)
 
-(deterred-transport-indicators--define transport-modes "Trips by transport" t
+(deterred-transport-indicators--define transport-modes "Trips by transport"
+    "Counts trips by transport mode regardless of fare. Combines modes
+below the top N as Other."
+    t
   (deterred-indicator-data--stack (mapcar (lambda (row) (list (cadr row) 1)) rows) transport-top))
 
-(deterred-transport-indicators--define transport-cost-by-mode "Cost by transport (RUB)" t
+(deterred-transport-indicators--define transport-cost-by-mode "Cost by transport (RUB)"
+    "Sums known fares in rubles by transport mode and combines modes
+below the top N as Other. Missing fares are skipped and the result is
+unknown if no fare is recorded."
+    t
   (let ((known (cl-loop for row in rows when (numberp (caddr row))
                         collect (list (cadr row) (caddr row)))))
     (if known (deterred-indicator-data--stack known transport-top)
       (deterred-indicator-data--bar nil))))
 
-(deterred-transport-indicators--define transport-profile "Trips per interval" nil
+(deterred-transport-indicators--define transport-profile "Trips per interval"
+    "Counts trips by time of day across the whole range, using the
+registered location at each timestamp to determine local time.
+Each trip counts once regardless of duration."
+    nil
   (let ((db (deterred-db--init)))
     (deterred-indicator-data--event-timeline
      (mapcar (lambda (row)

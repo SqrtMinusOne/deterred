@@ -187,8 +187,8 @@ single-commodity breakdown, or an `obj' whose value is an alist of
         (if (cdr totals) (list :kind 'obj :value totals)
           (deterred-indicator-data--bar (or (cdar totals) 0)))))))
 
-(defmacro deterred-hledger-indicators--define (name title kind &optional breakdown)
-  "Define financial indicator NAME with TITLE for KIND and BREAKDOWN."
+(defmacro deterred-hledger-indicators--define (name title description kind &optional breakdown)
+  "Define NAME with TITLE and DESCRIPTION for financial KIND and BREAKDOWN."
   (let ((daily (unless breakdown (intern (format "deterred-%s--daily" name))))
         (filters '(list (cons "acct" hledger-accounts) (cons "cur" hledger-commodities)
                   (cons "payee" hledger-payees) (cons "desc" hledger-descriptions)
@@ -203,7 +203,7 @@ single-commodity breakdown, or an `obj' whose value is an alist of
                ,(concat "Return " title " per date.")
                (deterred-hledger-indicators--daily ',kind start-date end-date
                                                   ,filters hledger-exchange))))
-       (deterred-indicator-define ,name :title ,title :group "hledger"
+       (deterred-indicator-define ,name :title ,title :description ,description :group "hledger"
          :daily ,daily :daily-title ,(when (eq kind 'net-worth) "Closing net worth")
          :params
          ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
@@ -229,12 +229,41 @@ single-commodity breakdown, or an `obj' whose value is an alist of
                 hledger-exchange ,(when (eq breakdown 'account) 'hledger-depth)
                 ,(when breakdown 'hledger-top))))))
 
-(deterred-hledger-indicators--define hledger-expenses "Expenses" expenses)
-(deterred-hledger-indicators--define hledger-income "Income" income)
-(deterred-hledger-indicators--define hledger-net-income "Net income" net-income)
-(deterred-hledger-indicators--define hledger-expenses-account "Expenses by account" expenses account)
-(deterred-hledger-indicators--define hledger-expenses-payee "Expenses by payee" expenses payee)
-(deterred-hledger-indicators--define hledger-net-worth "Net worth at period end" net-worth)
+(deterred-hledger-indicators--define hledger-expenses "Expenses"
+  "Sums postings to expense accounts, so refunds reduce the total.
+Reports each commodity separately unless converted. Daily requires a
+single resulting commodity and returns zero on days without postings."
+  expenses)
+
+(deterred-hledger-indicators--define hledger-income "Income"
+  "Sums revenue postings and reverses their sign so ordinary income is
+positive. Reports each commodity separately unless converted. Daily requires
+a single resulting commodity and returns zero on days without postings."
+  income)
+
+(deterred-hledger-indicators--define hledger-net-income "Net income"
+  "Subtracts expenses from revenue for the selected period, keeping
+commodities separate unless converted. Daily reports the difference for
+each day in a single commodity, with zero on days without postings."
+  net-income)
+
+(deterred-hledger-indicators--define hledger-expenses-account "Expenses by account"
+  "Sums expense postings by account at the selected depth, including
+refunds with their original sign. Requires a single commodity after any
+conversion and combines accounts below the top N as Other."
+  expenses account)
+
+(deterred-hledger-indicators--define hledger-expenses-payee "Expenses by payee"
+  "Groups signed expense postings by hledger payee, so refunds reduce
+the payee's total. Requires a single commodity after any conversion
+and combines payees below the top N as Other."
+  expenses payee)
+
+(deterred-hledger-indicators--define hledger-net-worth "Net worth at period end"
+  "Reports assets less liabilities at the end date, including balances
+from before the start date. Keeps commodities separate unless converted.
+Daily requires one resulting commodity and reports each day's closing balance."
+  net-worth)
 
 (provide 'deterred-hledger-indicators)
 ;;; deterred-hledger-indicators.el ends here

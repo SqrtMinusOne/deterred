@@ -76,16 +76,17 @@ Return zero for an empty selection and nil if every activity lacks distance."
     (when (or (null rows) distances)
       (/ (apply #'+ distances) 1000.0))))
 
-(defmacro deterred-fit-indicators--define (name title daily &rest body)
-  "Define a FIT indicator NAME with TITLE and filtered BODY."
-  (declare (indent 3))
+(defmacro deterred-fit-indicators--define (name title description daily &rest body)
+  "Define a FIT indicator NAME with TITLE, DESCRIPTION, DAILY query and BODY."
+  (declare (indent 4))
   (let ((daily-fn (and daily (intern (format "deterred-%s--daily" name)))))
     `(progn
        ,@(when daily
            `((defun ,daily-fn (start end sports software parts)
                ,(concat "Compute daily " title ".")
                (deterred-fit-indicators--daily ,@daily start end sports software parts))))
-       (deterred-indicator-define ,name :title ,title :group "FIT" :daily ,daily-fn
+       (deterred-indicator-define ,name :title ,title :description ,description
+         :group "FIT" :daily ,daily-fn
          :params
          ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
           (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -104,17 +105,25 @@ Return zero for an empty selection and nil if every activity lacks distance."
          :body (progn ,@body)))))
 
 (deterred-fit-indicators--define fit-activities "Recorded activities"
+    "Counts FIT activities by their start date in Emacs's local time zone.
+Overlapping recordings count separately. Days without a match count as zero."
     ("COUNT(*)" 0 "activities")
   (deterred-indicator-data--bar
    (length (deterred-fit-indicators--rows start-date end-date fit-sports fit-software fit-parts))))
 
 (deterred-fit-indicators--define fit-distance "Distance (km)"
+    "Sums known distances in kilometres, assigning each activity to its
+local start date. No activities means zero, while activities with no
+distance measurements give an unknown total."
     ("SUM(distance) / 1000.0" 0 "km")
   (deterred-indicator-data--bar
    (deterred-fit-indicators--distance-km
     (deterred-fit-indicators--rows start-date end-date fit-sports fit-software fit-parts))))
 
 (deterred-fit-indicators--define fit-weekly-distance "Average distance per week (km)"
+    "Multiplies recorded kilometres by seven and divides by all calendar
+days in the range, including rest days. Missing distances are skipped.
+An empty selection gives zero, but entirely missing distances are unknown."
     nil
   (let ((rows (deterred-fit-indicators--rows start-date end-date fit-sports fit-software fit-parts)))
     (if rows
@@ -123,6 +132,9 @@ Return zero for an empty selection and nil if every activity lacks distance."
       (deterred-indicator-data--bar 0))))
 
 (deterred-fit-indicators--define fit-elapsed-hours "Recorded elapsed time (hours)"
+    "Sums elapsed hours between each activity's first and last recorded
+points, including pauses. Overlapping recordings count separately.
+Daily assigns the entire duration to the local start date."
     ("SUM(MAX(0, end_timestamp - start_timestamp)) / 3600.0" 0 "hours")
   (deterred-indicator-data--bar
    (/ (cl-loop for (start end) in (deterred-fit-indicators--rows
@@ -130,6 +142,9 @@ Return zero for an empty selection and nil if every activity lacks distance."
                sum (max 0 (- end start))) 3600.0)))
 
 (deterred-fit-indicators--define fit-occupancy "Activity occupancy per interval"
+    "Averages the fraction of each local clock interval covered by FIT
+activities across all days, including rest days. Includes pauses and
+counts overlapping time only once. Open bounds use the full FIT history."
     nil
   (deterred-fit-indicators--profile start-date end-date fit-sports fit-software fit-parts))
 

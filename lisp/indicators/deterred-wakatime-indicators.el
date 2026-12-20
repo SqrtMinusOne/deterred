@@ -105,12 +105,12 @@ Return a `timeline' result with fractions and `:aggregate' `mean'."
       (cdr where))
      0 "hours")))
 
-(defmacro deterred-wakatime-indicators--define (name title body &optional top folders daily)
-  "Define WakaTime indicator NAME with TITLE and BODY.
+(defmacro deterred-wakatime-indicators--define (name title description body &optional top folders daily)
+  "Define WakaTime indicator NAME with TITLE, DESCRIPTION and BODY.
 TOP adds a category-limit selector; FOLDERS adds folder selection."
-  (declare (indent 2))
+  (declare (indent 3))
   `(deterred-indicator-define ,name
-     :title ,title :group "WakaTime" :daily ,daily
+     :title ,title :description ,description :group "WakaTime" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -125,41 +125,59 @@ TOP adds a category-limit selector; FOLDERS adds folder selection."
      :body ,body))
 
 (deterred-wakatime-indicators--define wakatime-hours "Coding time (hours)"
+    "Sums the daily project totals reported by WakaTime and converts seconds
+to hours. Missing summaries contribute zero. Project totals can differ
+from time inferred from heartbeats."
   (deterred-indicator-data--bar
    (deterred-wakatime-indicators--hours
     (deterred-wakatime-indicators--records start-date end-date wakatime-projects)))
   nil nil deterred-wakatime-indicators--daily)
 
 (deterred-wakatime-indicators--define wakatime-daily-hours "Average daily coding time (hours)"
+    "Divides hours from the selected projects' daily summaries by the number
+of calendar days. Inactive dates and dates with missing summaries both
+contribute zero hours."
   (let* ((rows (deterred-wakatime-indicators--records start-date end-date wakatime-projects))
          (days (deterred-indicator-data--days start-date end-date (mapcar #'car rows))))
     (deterred-indicator-data--bar
      (when (and days (> days 0)) (/ (deterred-wakatime-indicators--hours rows) days)))))
 
 (deterred-wakatime-indicators--define wakatime-projects "Coding time by project"
+    "Sums coding hours from daily project summaries by stored project name.
+Combines projects below the top N as Other."
   (deterred-indicator-data--stack
    (mapcar (lambda (row) (list (nth 2 row) (cadr row)))
            (deterred-wakatime-indicators--records start-date end-date wakatime-projects))
    wakatime-top 3600.0) t)
 
 (deterred-wakatime-indicators--define wakatime-languages "Coding time by language"
+    "Sums the hours WakaTime attributed to each language across the selected
+projects' daily summaries. Combines languages below the top N as Other."
   (deterred-indicator-data--stack
    (mapcar (lambda (row) (list (nth 2 row) (cadr row)))
            (deterred-wakatime-indicators--records start-date end-date wakatime-projects 'language))
    wakatime-top 3600.0) t)
 
 (deterred-wakatime-indicators--define wakatime-editors "Coding time by editor"
+    "Sums the hours WakaTime attributed to each editor across the selected
+projects' daily summaries. Combines editors below the top N as Other."
   (deterred-indicator-data--stack
    (mapcar (lambda (row) (list (nth 2 row) (cadr row)))
            (deterred-wakatime-indicators--records start-date end-date wakatime-projects 'editor))
    wakatime-top 3600.0) t)
 
 (deterred-wakatime-indicators--define wakatime-folders "Coding time by folder"
+    "Assigns each project's daily hours to the longest selected literal prefix
+of its stored root path. Each project counts once. Missing or unmatched
+roots fall under Other, including all projects when no folders are selected."
   (deterred-wakatime-indicators--folders
    (deterred-wakatime-indicators--records start-date end-date wakatime-projects)
    wakatime-folders wakatime-top) t t)
 
 (deterred-wakatime-indicators--define wakatime-profile "Coding occupancy per interval"
+    "Reports the mean fraction of each local clock minute covered by coding
+spans inferred from heartbeats. Merges overlapping spans and includes days
+without records as zero. Coverage can differ from WakaTime's daily summaries."
   (deterred-wakatime-indicators--profile start-date end-date wakatime-projects))
 
 (provide 'deterred-wakatime-indicators)

@@ -66,11 +66,11 @@ history signals the same error as the journal dashboard."
              rows)
      nil nil)))
 
-(defmacro deterred-org-journal-tags-indicators--define (name title body &optional daily)
-  "Define journal indicator NAME with TITLE, BODY and optional DAILY evaluator."
-  (declare (indent 2))
+(defmacro deterred-org-journal-tags-indicators--define (name title description body &optional daily)
+  "Define NAME with TITLE, DESCRIPTION, BODY and optional DAILY evaluator."
+  (declare (indent 3))
   `(deterred-indicator-define ,name
-     :title ,title :group "Org Journal Tags" :daily ,daily
+     :title ,title :description ,description :group "Org Journal Tags" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -82,22 +82,37 @@ history signals the same error as the journal dashboard."
                        start-date end-date org-journal-tags))) ,body)))
 
 (deterred-org-journal-tags-indicators--define org-journal-entries "Journal entries"
+    "Counts each stored entry once if it matches any selected tag. With no
+tag filter, includes untagged entries. Daily returns zero on dates without
+matching entries."
   (deterred-indicator-data--bar (length rows))
   deterred-org-journal-tags-indicators--daily-entries)
 
 (deterred-org-journal-tags-indicators--define org-journal-weekly-entries "Average weekly entries"
+    "Multiplies the number of matching entries by seven and divides by all
+calendar days in the range, including days without entries. Each entry
+counts once even if several tags match."
   (deterred-indicator-data--average (length rows) start-date end-date (mapcar #'car rows) 7))
 
 (deterred-org-journal-tags-indicators--define org-journal-characters "Journal text size (characters)"
+    "Sums the stored character lengths of matching entries, including Org
+markup. Each entry contributes once even if several tags match. Days
+without matching entries contribute zero."
   (deterred-indicator-data--bar (apply #'+ (mapcar #'cadr rows)))
   deterred-org-journal-tags-indicators--daily-size)
 
 (deterred-org-journal-tags-indicators--define org-journal-average-size "Average entry size (characters)"
+    "Divides the total character count, including Org markup, by the number
+of matching entries. Daily averages entries separately for each date.
+A period or day without matching entries has no average."
   (deterred-indicator-data--bar
    (when rows (/ (float (apply #'+ (mapcar #'cadr rows))) (length rows))))
   deterred-org-journal-tags-indicators--daily-mean)
 
 (deterred-org-journal-tags-indicators--define org-journal-profile "Entries per interval"
+    "Counts matching entries by local time of day using the historical
+location offset at each entry's timestamp. Empty intervals represent zero
+entries. Missing location history can prevent the calculation."
   (deterred-org-journal-tags-indicators--profile rows))
 
 (provide 'deterred-org-journal-tags-indicators)

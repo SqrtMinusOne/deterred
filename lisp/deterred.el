@@ -43,6 +43,7 @@
 (require 'deterred-dashboard)
 (require 'deterred-indicator)
 (require 'deterred-dispatcher)
+(require 'deterred-api)
 (require 'deterred-source)
 (require 'deterred-export)
 

@@ -68,11 +68,11 @@ Filter by WEBSITES, PROVIDERS and LANGUAGES."
 Filter by WEBSITES, PROVIDERS and LANGUAGES."
   (deterred-read-it-later-indicators--result 'delay start end websites providers languages nil t))
 
-(defmacro deterred-read-it-later-indicators--define (name title kind &optional stacked daily)
-  "Define read-it-later indicator NAME with TITLE and KIND.
+(defmacro deterred-read-it-later-indicators--define (name title description kind &optional stacked daily)
+  "Define read-it-later indicator NAME with TITLE, DESCRIPTION and KIND.
 With STACKED, expose the Top N parameter.  DAILY is a daily evaluator."
   `(deterred-indicator-define ,name
-     :title ,title :group "Read It Later" :daily ,daily
+     :title ,title :description ,description :group "Read It Later" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -95,14 +95,39 @@ With STACKED, expose the Top N parameter.  DAILY is a daily evaluator."
             ',kind start-date end-date read-it-later-websites read-it-later-providers
             read-it-later-languages ,(when stacked 'read-it-later-top))))
 
-(deterred-read-it-later-indicators--define read-it-later-articles "Articles read" articles
-  nil deterred-read-it-later-indicators--daily-count)
-(deterred-read-it-later-indicators--define read-it-later-daily-articles "Average daily articles archived" daily-articles)
-(deterred-read-it-later-indicators--define read-it-later-websites "Articles by website" website t)
-(deterred-read-it-later-indicators--define read-it-later-languages "Articles by language" language t)
-(deterred-read-it-later-indicators--define read-it-later-delay "Save-to-read delay (days)" delay
-  nil deterred-read-it-later-indicators--daily-delay)
-(deterred-read-it-later-indicators--define read-it-later-profile "Archive events per interval" profile)
+(deterred-read-it-later-indicators--define read-it-later-articles "Articles read"
+  "Counts archived articles over the range or per local day, with zero on
+days without matches. Wallabag supplies the archive time. Readeck uses
+the bookmark update time as a proxy for reading."
+  articles nil deterred-read-it-later-indicators--daily-count)
+(deterred-read-it-later-indicators--define read-it-later-daily-articles "Average daily articles archived"
+  "Divides the archived article count by all calendar days in the range,
+including inactive days. Dates use Wallabag archive times or Readeck
+bookmark updates as a proxy. The average is unknown if missing bounds
+cannot be inferred from matching articles."
+  daily-articles)
+(deterred-read-it-later-indicators--define read-it-later-websites "Articles by website"
+  "Counts archived articles by website host. The range uses Wallabag
+archive times or Readeck bookmark updates as a proxy for reading. Hosts
+below the top N are grouped as Other."
+  website t)
+(deterred-read-it-later-indicators--define read-it-later-languages "Articles by language"
+  "Counts archived articles by the language assigned to their website,
+with missing languages grouped as Unknown. Dates use Wallabag archive
+times or Readeck bookmark updates as a proxy for reading. Languages
+below the top N are grouped as Other."
+  language t)
+(deterred-read-it-later-indicators--define read-it-later-delay "Save-to-read delay (days)"
+  "Averages days from saving to the Wallabag archive time or the Readeck
+bookmark update used as a proxy. Daily groups delays by that later
+event’s local date. The mean is unknown if no articles have a positive
+save timestamp and a nonnegative delay."
+  delay nil deterred-read-it-later-indicators--daily-delay)
+(deterred-read-it-later-indicators--define read-it-later-profile "Archive events per interval"
+  "Totals archived articles by local time of day across all selected
+dates. Event times use Wallabag archives or Readeck bookmark updates as
+a proxy for reading."
+  profile)
 
 (provide 'deterred-read-it-later-indicators)
 ;;; deterred-read-it-later-indicators.el ends here

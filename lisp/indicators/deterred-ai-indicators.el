@@ -187,9 +187,10 @@ or entirely unpriced usage return an object instead of a measured zero."
                 (deterred-indicator-data--average value start end (deterred-ai-indicators--dates where))
               (deterred-indicator-data--bar value)))))))))
 
-(defmacro deterred-ai-indicators--define (name title metric &optional dimension daily)
-  "Define NAME with TITLE for METRIC and optional DIMENSION and DAILY evaluator."
-  `(deterred-indicator-define ,name :title ,title :group "AI Usage" :daily ,daily
+(defmacro deterred-ai-indicators--define (name title description metric &optional dimension daily)
+  "Define NAME with TITLE, DESCRIPTION, METRIC, DIMENSION and DAILY evaluator."
+  `(deterred-indicator-define ,name :title ,title :description ,description
+     :group "AI Usage" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -208,15 +209,60 @@ or entirely unpriced usage return an object instead of a measured zero."
                                         ai-providers ai-models ai-hostnames ai-projects ai-quality
                                         ,(when dimension 'ai-top))))
 
-(deterred-ai-indicators--define ai-cost "Priced usage cost (USD)" cost nil deterred-ai-indicators--daily-cost)
-(deterred-ai-indicators--define ai-tokens "Tokens count" tokens nil deterred-ai-indicators--daily-tokens)
-(deterred-ai-indicators--define ai-daily-cost "Average daily cost (USD)" daily-cost)
-(deterred-ai-indicators--define ai-daily-tokens "Average daily tokens" daily-tokens)
-(deterred-ai-indicators--define ai-tokens-profile "Tokens per interval" timeline)
-(deterred-ai-indicators--define ai-cost-model "Cost by model (USD)" cost model)
-(deterred-ai-indicators--define ai-tokens-model "Tokens by model" tokens model)
-(deterred-ai-indicators--define ai-cost-project "Cost by project (USD)" cost project)
-(deterred-ai-indicators--define ai-changes "Recorded code changes (lines)" changes)
+(deterred-ai-indicators--define ai-cost "Priced usage cost (USD)"
+  "Sums known USD costs at stored prices, excluding unpriced usage. This
+estimate can differ from actual spending. A period or day with no usage
+returns zero, while entirely unpriced usage gives an unknown cost."
+  cost nil deterred-ai-indicators--daily-cost)
+
+(deterred-ai-indicators--define ai-tokens "Tokens count"
+  "Sums recorded token totals, including cached input and counting reasoning
+tokens only once within output. Claude estimates fill gaps on computers
+and dates without raw Claude records. Days without usage contribute zero."
+  tokens nil deterred-ai-indicators--daily-tokens)
+
+(deterred-ai-indicators--define ai-daily-cost "Average daily cost (USD)"
+  "Divides the estimated USD cost of priced usage by all calendar days,
+including days without usage or prices. Actual spending may differ.
+Returns zero for no usage and an unknown value for wholly unpriced usage."
+  daily-cost)
+
+(deterred-ai-indicators--define ai-daily-tokens "Average daily tokens"
+  "Divides total tokens by the number of calendar days, including days
+without usage. Includes Claude estimates only for dates and computers
+without raw Claude records."
+  daily-tokens)
+
+(deterred-ai-indicators--define ai-tokens-profile "Tokens per interval"
+  "Sums tokens by time of day in the configured AI time zone. Uses the
+recorded start of each Codex turn by model and the timestamp of each
+Claude message. Excludes daily estimates that lack a time of day."
+  timeline)
+
+(deterred-ai-indicators--define ai-cost-model "Cost by model (USD)"
+  "Sums known USD costs by model at stored prices, so totals can differ
+from actual spending. Omits unpriced usage and returns an unknown value
+if all usage lacks prices. Combines models below the top N as Other."
+  cost model)
+
+(deterred-ai-indicators--define ai-tokens-model "Tokens by model"
+  "Sums recorded tokens by model name across providers. Includes Claude
+estimates where raw records are missing for that computer and date.
+Combines models below the top N as Other."
+  tokens model)
+
+(deterred-ai-indicators--define ai-cost-project "Cost by project (USD)"
+  "Estimates USD costs by WakaTime project name, grouping unmatched usage
+as Unknown and projects below the top N as Other. Skips unpriced usage
+and returns an unknown value if all usage lacks prices. Actual spending
+may differ."
+  cost project)
+
+(deterred-ai-indicators--define ai-changes "Recorded code changes (lines)"
+  "Sums lines added and removed in recorded file edits. Repeated edits can
+count the same line more than once, even if later reverted. If data is
+missing, reports the known totals and how many file records lack counts."
+  changes)
 
 (provide 'deterred-ai-indicators)
 ;;; deterred-ai-indicators.el ends here

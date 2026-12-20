@@ -152,30 +152,40 @@ Return a plist with `:kind' `bar-stacked' and `:value', an alist of
                 (list :min negative :max
                       (apply #'+ (mapcar (lambda (entry) (max 0 (cdr entry))) values))))))))
 
-(defun deterred-indicator-data--daily-span-seconds (rows &optional longest)
+(defun deterred-indicator-data--map-daily-spans (function rows)
+  "Split clipped half-open spans in ROWS at local midnight.
+For each piece call FUNCTION with the UTC calendar-day coordinate,
+Unix start and exclusive end.  Use the first two columns of each row."
+  (dolist (row rows)
+    (let ((position (car row)) (end (cadr row)))
+      (while (< position end)
+        (let ((next (min end (deterred-indicator--date-interval-boundary
+                              (decode-time position) 1 'd))))
+          (funcall function (deterred-indicator-data--day position) position next)
+          (setq position next))))))
+
+(defun deterred-indicator-data--daily-span-seconds (rows &optional longest measure)
   "Split clipped half-open spans in ROWS at local midnight.
 The first two columns are Unix start and exclusive end.  Return a hash
 from UTC calendar-day coordinates to summed seconds, counting overlapping
-spans separately.  With LONGEST, retain the longest single piece per day."
+spans separately.  With LONGEST, retain the longest single piece per day.
+MEASURE optionally computes seconds from a day, start and exclusive end."
   (let ((totals (make-hash-table :test #'eql)))
-    (dolist (row rows)
-      (let ((position (car row)) (end (cadr row)))
-        (while (< position end)
-          (let* ((day (deterred-indicator-data--day position))
-                 (next (min end (deterred-indicator--date-interval-boundary
-                                 (decode-time position) 1 'd)))
-                 (seconds (- next position))
-                 (previous (gethash day totals 0)))
-            (puthash day (if longest (max previous seconds) (+ previous seconds)) totals)
-            (setq position next)))))
+    (deterred-indicator-data--map-daily-spans
+     (lambda (day start end)
+       (let ((seconds (if measure (funcall measure day start end) (- end start)))
+             (previous (gethash day totals 0)))
+         (puthash day (if longest (max previous seconds) (+ previous seconds)) totals)))
+     rows)
     totals))
 
-(defun deterred-indicator-data--daily-span-hours (rows &optional longest)
-  "Return a daily hours series for clipped ROWS, summed or LONGEST per day."
+(defun deterred-indicator-data--daily-span-hours (rows &optional longest measure)
+  "Return a daily hours series for clipped ROWS, summed or LONGEST per day.
+Pass MEASURE to `deterred-indicator-data--daily-span-seconds'."
   (let (days)
     (maphash (lambda (day seconds)
                (push (list (format-time-string "%F" day t) (/ seconds 3600.0)) days))
-             (deterred-indicator-data--daily-span-seconds rows longest))
+             (deterred-indicator-data--daily-span-seconds rows longest measure))
     (deterred-indicator-data--daily-rows days 0 "hours")))
 
 (defun deterred-indicator-data--union-seconds (periods)

@@ -71,11 +71,11 @@ in the selected or inferred range, including dates without listening."
     start end feeds languages "1")
    0 "episodes"))
 
-(defmacro deterred-podcasts-indicators--define (name title kind &optional stacked)
-  "Define podcast indicator NAME with TITLE and KIND.
+(defmacro deterred-podcasts-indicators--define (name title description kind &optional stacked)
+  "Define podcast indicator NAME with TITLE, DESCRIPTION and KIND.
 With STACKED, expose the Top N parameter."
   `(deterred-indicator-define ,name
-     :title ,title :group "Podcasts"
+     :title ,title :description ,description :group "Podcasts"
      ,@(pcase kind
          ('hours '(:daily deterred-podcasts-indicators--daily-hours
                    :daily-title "Recorded podcast hours by last-played date"))
@@ -98,11 +98,32 @@ With STACKED, expose the Top N parameter."
             ',kind start-date end-date podcasts-feeds podcasts-languages
             ,(when stacked 'podcasts-top))))
 
-(deterred-podcasts-indicators--define podcasts-hours "Recorded podcast time (hours)" hours)
-(deterred-podcasts-indicators--define podcasts-feeds "Podcast time by feed" feed t)
-(deterred-podcasts-indicators--define podcasts-languages "Podcast time by language" language t)
-(deterred-podcasts-indicators--define podcasts-episodes "Played episodes" episodes)
-(deterred-podcasts-indicators--define podcasts-weekly-episodes "Average episodes per week" weekly-episodes)
+(deterred-podcasts-indicators--define podcasts-hours "Recorded podcast time (hours)"
+  "Sums the cumulative hours AntennaPod recorded for episodes last played
+in the range. Daily attributes all hours to each episode's local
+last-played date, including time spent listening earlier."
+  hours)
+(deterred-podcasts-indicators--define podcasts-feeds "Podcast time by feed"
+  "Sums cumulative listening hours by feed ID for episodes last played in
+the range. Totals can include listening before the range. Feeds below
+the top N are grouped as Other."
+  feed t)
+(deterred-podcasts-indicators--define podcasts-languages "Podcast time by language"
+  "Sums cumulative hours, including earlier listening, by feed language
+for episodes last played in the range. Missing languages count as
+Unknown. Languages below the top N are grouped as Other."
+  language t)
+(deterred-podcasts-indicators--define podcasts-episodes "Played episodes"
+  "Counts each episode with positive recorded listening time once,
+including partially played episodes. The range and Daily counts use the
+local last-played date, so a replay can move an episode to a later
+date."
+  episodes)
+(deterred-podcasts-indicators--define podcasts-weekly-episodes "Average episodes per week"
+  "Averages episodes per day by last-played date and multiplies by seven.
+Partial plays and inactive days count. The rate is unknown if missing
+dates cannot be inferred from plays."
+  weekly-episodes)
 
 (provide 'deterred-podcasts-indicators)
 ;;; deterred-podcasts-indicators.el ends here

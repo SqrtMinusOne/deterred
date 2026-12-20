@@ -300,7 +300,8 @@ An element of the list contains:
 - indicator's selection group name (defaults to \"General\");
 - whether changing the timeline interval requires reevaluation;
 - optional daily evaluator (t or a function symbol), daily title and
-  daily color thresholds.
+  daily color thresholds;
+- optional description of the measurement.
 
 See `deterred-indicator-define' for details.")
 
@@ -329,6 +330,11 @@ indicator selection, independently of normal and pivot parameter groups."
 (defun deterred-indicator--daily-thresholds (entry)
   "Return the fixed daily color thresholds for registry ENTRY, or nil."
   (nth 8 entry))
+
+(defun deterred-indicator--description (entry)
+  "Return the description of registry ENTRY as one paragraph, or nil."
+  (when-let ((description (nth 9 entry)))
+    (string-join (split-string description) " ")))
 
 (defun deterred-indicator--groups ()
   "Return distinct selection group names sorted alphabetically, ignoring case."
@@ -407,7 +413,7 @@ selected values in `deterred-indicator-params', or nil for no selection."
                      :key start-date :name "Start date" :kind from)
                     (deterred-indicator-param-date-range
                      :key end-date :name "End date" :kind to)))
-          title (group "General") interval-dependent body daily daily-title daily-thresholds)
+          title description (group "General") interval-dependent body daily daily-title daily-thresholds)
   "Define a DETERRED indicator.
 
 An indicator is a function that accepts parameters and returns a value
@@ -434,6 +440,7 @@ The built-in parameter functions are:
 The default value for PARAMS is a date range.
 
 TITLE is an optional human-readable indicator name.
+DESCRIPTION is an optional string explaining the measurement and units.
 GROUP is a selection group name, defaulting to \"General\".  The query
 first selects groups, then indicators within them.  All selected
 indicators share parameters regardless of their selection group.
@@ -496,14 +503,17 @@ in `deterred-indicator-render'."
        ,@(when body `((defun ,fn-name (,@keys) ,body)))
        (setf (alist-get ',name deterred-indicators)
              (list ',(and body fn-name) ,title ',params ,group ,interval-dependent
-                   ,@(when daily `(',daily ,daily-title))
-                   ,@(when daily-thresholds `(',daily-thresholds)))))))
+                   ,@(when (or daily description) `(',daily ,daily-title))
+                   ,@(when (or daily-thresholds description) `(',daily-thresholds))
+                   ,@(when description `(,description)))))))
 
 (deterred-indicator-define random
   :params
   ((deterred-indicator-param-number
     :name "Random limit" :key random-limit))
   :title "Example: random value"
+  :description "Draws a random integer from zero up to the truncated limit
+  (exclusive). The limit defaults to 100 and is at least one."
   :group "Example"
   :body (random (max 1 (truncate (or random-limit 100)))))
 
@@ -512,6 +522,7 @@ in `deterred-indicator-render'."
   ((deterred-indicator-param-number
     :name "Amount" :key amount))
   :title "Example: object"
+  :description "Returns the supplied amount in an object, defaulting to 40."
   :group "Example"
   :body (list :kind 'obj :value (list :amount (or amount 40))))
 
@@ -520,6 +531,8 @@ in `deterred-indicator-render'."
   ((deterred-indicator-param-number
     :name "Random limit" :key random-limit))
   :title "Example: bar"
+  :description "Shows a random integer as a bar, from zero up to the truncated
+  limit (exclusive). The limit defaults to 100 and is at least one."
   :group "Example"
   :body (list :kind 'bar :value (random (max 1 (truncate (or random-limit 100))))))
 
@@ -530,6 +543,8 @@ in `deterred-indicator-render'."
    (deterred-indicator-param-number
     :name "Extra" :key extra))
   :title "Example: stacked bar"
+  :description "Stacks the supplied amount and extra value as two segments,
+  defaulting to 40 and 20 respectively."
   :group "Example"
   :body (list :kind 'bar-stacked
               :value (list (cons "First" (or amount 40))

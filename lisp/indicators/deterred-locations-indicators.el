@@ -86,11 +86,12 @@ Earlier Start date and duration filters do not affect this snapshot."
               (list (cons 'name (alist-get 'name location))
                     (cons 'utc-offset (* 3600 (alist-get 'timezone location)))))))))
 
-(defmacro deterred-locations-indicators--define (name title stacked daily &rest body)
-  "Define a duration indicator NAME with TITLE and BODY.
+(defmacro deterred-locations-indicators--define (name title description stacked daily &rest body)
+  "Define a duration indicator NAME with TITLE, DESCRIPTION and BODY.
 When STACKED is non-nil, include a Top N parameter."
-  (declare (indent 4))
-  `(deterred-indicator-define ,name :title ,title :group "Locations" :daily ,daily
+  (declare (indent 5))
+  `(deterred-indicator-define ,name :title ,title :description ,description
+     :group "Locations" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -104,15 +105,27 @@ When STACKED is non-nil, include a Top N parameter."
                  (progn ,@body)
                (deterred-indicator-data--bar nil)))))
 
-(deterred-locations-indicators--define locations-days "Time in selected locations (days)" nil
-    deterred-locations-indicators--daily
+(deterred-locations-indicators--define locations-days "Time in selected locations (days)"
+    "Sums elapsed time in selected locations in units of 24 hours,
+assuming each registration lasts until the next change or range end.
+Daily splits stays at local midnight. Dates before the first registration
+are unknown, while dates entirely elsewhere count as zero."
+    nil deterred-locations-indicators--daily
   (deterred-indicator-data--bar (/ (apply #'+ (mapcar #'cadr rows)) 86400.0)))
 
-(deterred-locations-indicators--define locations-by-location "Time by location (days)" t nil
+(deterred-locations-indicators--define locations-by-location "Time by location (days)"
+    "Totals elapsed time by location name in units of 24 hours.
+Stays run from each registration to the next change or range end,
+excluding earlier unknown history. Combines locations below the top N as Other."
+    t nil
   (deterred-indicator-data--stack rows locations-top 86400))
 
 (deterred-indicator-define locations-at-end
   :title "Location at period end" :group "Locations"
+  :description "Returns the last registered location at the end of the
+range, or now if no end is given, and its DST-adjusted offset in seconds
+east of UTC. Ignores the start date and returns unknown before the first
+registration."
   :body (progn (ignore start-date) (deterred-locations-indicators--snapshot end-date)))
 
 (provide 'deterred-locations-indicators)

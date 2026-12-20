@@ -93,21 +93,33 @@ date.  Otherwise return a bar with a numeric value."
 
 (deterred-indicator-define org-roam-created
   :title "Notes created" :group "Org Roam"
+  :description "Counts note files by the first addition of each file in imported
+Git history. The commit's author date can differ from the writing date.
+Days without additions count as zero."
   :daily deterred-org-roam-indicators--daily-created
   :body (deterred-org-roam-indicators--count 'created start-date end-date))
 
 (deterred-indicator-define org-roam-revised
   :title "Notes revised" :group "Org Roam"
+  :description "Counts distinct notes modified in Git, excluding changes at
+the creation timestamp. Daily counts each note once per day, so adding the
+daily counts can exceed the number of distinct notes revised in the period."
   :daily deterred-org-roam-indicators--daily-revised
   :body (deterred-org-roam-indicators--count 'revised start-date end-date))
 
 (deterred-indicator-define org-roam-deleted
   :title "Notes deleted" :group "Org Roam"
+  :description "Counts note files by the deletion date recorded in imported Git
+history. Each file has a single stored deletion timestamp. Days without
+recorded deletions count as zero."
   :daily deterred-org-roam-indicators--daily-deleted
   :body (deterred-org-roam-indicators--count 'deleted start-date end-date))
 
 (deterred-indicator-define org-roam-stock
   :title "Notes at period end" :group "Org Roam"
+  :description "Counts notes created by the end date with no recorded deletion
+by then, including notes created before the start date. Daily reports the
+count at the end of each local day, carrying it forward on unchanged days."
   :daily deterred-org-roam-indicators--daily-stock :daily-title "Notes at day end"
   :body (deterred-org-roam-indicators--count 'stock start-date end-date))
 

@@ -87,11 +87,11 @@ Return a result plist accepted by `deterred-indicator-define'."
     start end artists albums hostnames "1")
    0 "hours"))
 
-(defmacro deterred-mpd-indicators--define (name title kind &optional stacked)
-  "Define MPD indicator NAME with TITLE and result KIND.
+(defmacro deterred-mpd-indicators--define (name title description kind &optional stacked)
+  "Define MPD indicator NAME with TITLE, DESCRIPTION and result KIND.
 With STACKED, expose the Top N parameter."
   `(deterred-indicator-define ,name
-     :title ,title :group "MPD"
+     :title ,title :description ,description :group "MPD"
      ,@(when (eq kind 'hours) '(:daily deterred-mpd-indicators--daily-hours))
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
@@ -114,12 +114,38 @@ With STACKED, expose the Top N parameter."
             ',kind start-date end-date mpd-artists mpd-albums mpd-hostnames
             ,(when stacked 'mpd-top))))
 
-(deterred-mpd-indicators--define mpd-hours "Estimated listening time (hours)" hours)
-(deterred-mpd-indicators--define mpd-daily-hours "Average daily listening time (hours)" daily-hours)
-(deterred-mpd-indicators--define mpd-artists "Listening time by artist" artist t)
-(deterred-mpd-indicators--define mpd-albums "Listening time by album" album t)
-(deterred-mpd-indicators--define mpd-decades "Listening time by release decade" decade t)
-(deterred-mpd-indicators--define mpd-profile "Listening time per interval" profile)
+(deterred-mpd-indicators--define mpd-hours "Estimated listening time (hours)"
+  "Sums full track durations in hours for plays starting in the range,
+ignoring pauses and skips. Daily assigns each play to its local start
+date and gives zero for days without plays."
+  hours)
+(deterred-mpd-indicators--define mpd-daily-hours "Average daily listening time (hours)"
+  "Divides full track hours for plays starting in the range by all
+calendar days, including silent days. Missing bounds use the first and
+last matching play dates. The average is unknown if the range cannot be
+determined."
+  daily-hours)
+(deterred-mpd-indicators--define mpd-artists "Listening time by artist"
+  "Sums full track durations in hours by album artist for plays starting
+in the range. Missing album artists count as Unknown. Artists below the
+top N are grouped as Other."
+  artist t)
+(deterred-mpd-indicators--define mpd-albums "Listening time by album"
+  "Sums full track durations in hours for plays starting in the range. The
+album title and album artist together identify each album. Albums below
+the top N are grouped as Other."
+  album t)
+(deterred-mpd-indicators--define mpd-decades "Listening time by release decade"
+  "Sums full track durations in hours by release decade for plays starting
+in the range. Missing years and years outside 1000–9999 count as
+Unknown. Decades below the top N are grouped as Other."
+  decade t)
+(deterred-mpd-indicators--define mpd-profile "Listening time per interval"
+  "Shows the mean fraction of each local minute covered by estimated
+playback across all days in the range. Each play spans its full track
+duration. Overlapping plays count once, including plays that started
+before the range."
+  profile)
 
 (provide 'deterred-mpd-indicators)
 ;;; deterred-mpd-indicators.el ends here

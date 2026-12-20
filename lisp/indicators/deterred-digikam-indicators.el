@@ -41,12 +41,13 @@ DAILY, return photo counts per local date."
   (deterred-indicator-data--daily-rows
    (deterred-digikam-indicators--rows start end cameras albums locations t) 0 "photos"))
 
-(defmacro deterred-digikam-indicators--define (name title stacked body &optional daily)
-  "Define digiKam indicator NAME with TITLE and BODY.
+(defmacro deterred-digikam-indicators--define (name title description stacked body &optional daily)
+  "Define digiKam indicator NAME with TITLE, DESCRIPTION and BODY.
 When STACKED is non-nil, add a Top N parameter for its composition.
 DAILY is an optional daily evaluator."
-  (declare (indent 3))
-  `(deterred-indicator-define ,name :title ,title :group "digiKam" :daily ,daily
+  (declare (indent 4))
+  `(deterred-indicator-define ,name :title ,title :description ,description
+     :group "digiKam" :daily ,daily
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
       (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -65,20 +66,38 @@ DAILY is an optional daily evaluator."
                        start-date end-date digikam-cameras digikam-albums digikam-locations)))
              ,body)))
 
-(deterred-digikam-indicators--define digikam-photos "Photos" nil
+(deterred-digikam-indicators--define digikam-photos "Photos"
+    "Counts imported photos by creation time, falling back to modification
+time. Daily groups them by local date and gives zero on days without photos."
+    nil
   (deterred-indicator-data--bar (length rows))
   deterred-digikam-indicators--daily-photos)
 
-(deterred-digikam-indicators--define digikam-weekly-photos "Average weekly photos" nil
+(deterred-digikam-indicators--define digikam-weekly-photos "Average weekly photos"
+    "Multiplies the photo count by seven and divides by all calendar days,
+including days without photos. Missing bounds use the first and last
+matching photo dates."
+    nil
   (deterred-indicator-data--average (length rows) start-date end-date (mapcar #'car rows) 7))
 
-(deterred-digikam-indicators--define digikam-cameras "Photos by camera" t
+(deterred-digikam-indicators--define digikam-cameras "Photos by camera"
+    "Counts photos by recorded camera name, grouping missing names as
+Unknown. Combines cameras below the top N as Other."
+    t
   (deterred-indicator-data--stack (mapcar (lambda (row) (list (cadr row) 1)) rows) digikam-top))
 
-(deterred-digikam-indicators--define digikam-locations "Photos by location" t
+(deterred-digikam-indicators--define digikam-locations "Photos by location"
+    "Counts photos by location name. Album locations override locations
+inferred from registration history, and missing locations appear as
+Unknown. Combines locations below the top N as Other."
+    t
   (deterred-indicator-data--stack (mapcar (lambda (row) (list (caddr row) 1)) rows) digikam-top))
 
-(deterred-digikam-indicators--define digikam-profile "Photos per interval" nil
+(deterred-digikam-indicators--define digikam-profile "Photos per interval"
+    "Counts photos by time of day across the whole range. The registered
+location at each timestamp determines the clock offset, even if the
+album has a different location."
+    nil
   (let ((db (deterred-db--init)))
     (deterred-indicator-data--event-timeline
      (mapcar (lambda (row)

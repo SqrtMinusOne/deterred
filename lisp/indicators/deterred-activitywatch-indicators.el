@@ -323,6 +323,9 @@ establish a range, return an empty `:value'."
 (deterred-indicator-define activitywatch-hours
   :daily deterred-activitywatch-indicators--daily-hours
   :title "Application time (hours)" :group "ActivityWatch"
+  :description "Sums hours with a selected application in the foreground while
+ActivityWatch marked the user active. Simultaneous use of multiple computers
+can double-count time. Days without matching records contribute zero."
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
    (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -339,6 +342,9 @@ establish a range, return an empty `:value'."
 
 (deterred-indicator-define activitywatch-daily-hours
   :title "Average not-AFK time (hours)" :group "ActivityWatch"
+  :description "Divides active application hours by the number of distinct dates
+with matching records. Simultaneous activity on multiple computers counts
+once per computer. Returns zero if no dates match."
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
    (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -357,6 +363,9 @@ establish a range, return an empty `:value'."
 
 (deterred-indicator-define activitywatch-apps
   :title "Time by application (hours)" :group "ActivityWatch"
+  :description "Sums active foreground hours by stored application name, counting
+overlapping time on each computer separately. Shows the top five applications
+by default and combines the rest as Other."
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
    (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -374,6 +383,9 @@ establish a range, return an empty `:value'."
 
 (deterred-indicator-define activitywatch-hostnames
   :title "Time by computer (hours)" :group "ActivityWatch"
+  :description "Sums active foreground hours for the selected applications by
+hostname. Each computer contributes its full time, so the combined total can
+exceed elapsed time."
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
    (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -390,6 +402,10 @@ establish a range, return an empty `:value'."
 (deterred-indicator-define activitywatch-app-share
   :daily deterred-activitywatch-indicators--daily-share
   :title "Selected applications' share (%)" :group "ActivityWatch"
+  :description "Divides active time in the selected applications by active time
+in all applications on the same computers, counting overlaps on each computer.
+Calculates the percentage for the whole period or separately per day, with
+zero for an empty denominator."
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
    (deterred-indicator-param-date-range :key end-date :name "End date" :kind to)
@@ -409,6 +425,10 @@ establish a range, return an empty `:value'."
 
 (deterred-indicator-define activitywatch-notafk-profile
   :title "Not-AFK time per interval" :group "ActivityWatch"
+  :description "For each local clock interval, returns the fraction of dates
+with at least 60 seconds of recorded activity. Uses historical time offsets
+and merges overlapping activity across computers within each interval.
+Dates without tracking count as inactive."
   :interval-dependent t
   :params
   ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)

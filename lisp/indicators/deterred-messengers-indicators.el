@@ -20,13 +20,18 @@
         WHEN mm.sender_id = :my-id THEN 'Sent' ELSE 'Received' END"
   "SQL expression classifying the sender using the shared user UUID.")
 
+(defconst deterred-messengers-indicators--contact-count
+  "count(DISTINCT mc.target_user_id)"
+  "Count each canonical recipient once, including across merged chats.")
+
 (defun deterred-messengers-indicators--query
     (select start end services chats types categories &optional direction group)
   "Select message rows for SELECT, START, END and filter selections.
 SERVICES contains messenger names, CHATS contains chat IDs, TYPES
 contains chat types and CATEGORIES contains message categories.
-DIRECTION is nil, \"Sent\" or \"Received\".  GROUP is an optional SQL
-grouping expression.  Return a list of SQL rows."
+DIRECTION is nil, \"Sent\", \"Received\" or `contacts' for outgoing
+personal messages with a known, non-self recipient.  GROUP is an
+optional SQL grouping expression.  Return a list of SQL rows."
   (deterred-indicator-data--range start end nil)
   (deterred-db-select-template
    (deterred-db--init)
@@ -36,8 +41,11 @@ grouping expression.  Return a list of SQL rows."
             [[AND mm.messenger IN :services]] [[AND mc.id IN :chats]]
             [[AND mc.type IN :types]]
             [[AND coalesce(nullif(mm.category, ''), 'Uncategorized') IN :categories]]"
-           (when direction
-             (concat " AND (" deterred-messengers-indicators--direction ") = :direction"))
+           (cond ((eq direction 'contacts)
+                  " AND mm.sender_id = :my-id AND mc.type = 'personal_chat'
+                    AND mc.target_user_id <> :my-id AND mc.target_user_id <> ''")
+                 (direction
+                  (concat " AND (" deterred-messengers-indicators--direction ") = :direction")))
            (when group (concat " GROUP BY " group)))
    `((:start . ,start) (:end . ,end) (:services . ,services) (:chats . ,chats)
      (:types . ,types) (:categories . ,categories) (:direction . ,direction)
@@ -77,14 +85,21 @@ membership so a chain with several matching messages contributes once."
 
 (defun deterred-messengers-indicators--daily-count
     (start end services chats types categories &optional direction)
-  "Count filtered messages by local date and optional DIRECTION."
-  (if (and direction (or (null deterred-messengers-my-id) (equal deterred-messengers-my-id "")))
-      (deterred-indicator-data--daily-rows nil nil "messages")
-    (deterred-indicator-data--daily-rows
-     (deterred-messengers-indicators--query
-      "date(mm.timestamp, 'unixepoch', 'localtime'), count(*)"
-      start end services chats types categories direction "1")
-     0 "messages")))
+  "Count filtered messages or distinct contacts by local date and DIRECTION."
+  (let* ((contacts (eq direction 'contacts))
+         (unit (if contacts "contacts" "messages")))
+    (if (and direction (or (null deterred-messengers-my-id) (equal deterred-messengers-my-id "")))
+        (deterred-indicator-data--daily-rows nil nil unit)
+      (deterred-indicator-data--daily-rows
+       (deterred-messengers-indicators--query
+        (concat "date(mm.timestamp, 'unixepoch', 'localtime'), "
+                (if contacts deterred-messengers-indicators--contact-count "count(*)"))
+        start end services chats types categories direction "1")
+       0 unit))))
+
+(defun deterred-messengers-indicators--daily-contacts (start end services chats types categories)
+  "Count distinct personal recipients independently on each local date."
+  (deterred-messengers-indicators--daily-count start end services chats types categories 'contacts))
 
 (defun deterred-messengers-indicators--daily-sent (start end services chats types categories)
   "Return the selected chats' daily outgoing message counts."
@@ -101,11 +116,14 @@ START, END, SERVICES, CHATS, TYPES and CATEGORIES follow
 `deterred-messengers-indicators--query'.  TOP limits breakdowns.
 Return a result plist containing message counts or a sent-message
 timeline.  Missing own-user identity gives an unknown scalar result
-for sent/received counts and the sent timeline, not a false zero.
+for sent, received and contact counts and the sent timeline.
 For `daily-sent', divide sent messages by all selected or inferred
 calendar dates, including dates without messages."
   (deterred-indicator-data--range start end nil)
-  (let* ((direction (pcase kind ((or 'sent 'profile 'daily-sent) "Sent") ('received "Received")))
+  (let* ((direction (pcase kind
+                      ((or 'sent 'profile 'daily-sent) "Sent")
+                      ('received "Received")
+                      ('contacts 'contacts)))
          (dimension (pcase kind
                       ('direction deterred-messengers-indicators--direction)
                       ('category "coalesce(nullif(mm.category, ''), 'Uncategorized')")
@@ -115,6 +133,7 @@ calendar dates, including dates without messages."
         (deterred-indicator-data--bar nil)
       (let ((rows (deterred-messengers-indicators--query
                    (cond (dimension (concat dimension ", count(*)"))
+                         ((eq kind 'contacts) deterred-messengers-indicators--contact-count)
                          ((eq kind 'profile) "mm.timestamp")
                          ((eq kind 'daily-sent) "count(*), min(mm.timestamp), max(mm.timestamp)")
                          (t "count(*)"))
@@ -126,16 +145,17 @@ calendar dates, including dates without messages."
                (deterred-indicator-data--average (caar rows) start end (delq nil (cdar rows))))
               (t (deterred-indicator-data--bar (caar rows))))))))
 
-(defmacro deterred-messengers-indicators--define (name title kind &optional stacked)
-  "Define messenger indicator NAME with TITLE and result KIND.
+(defmacro deterred-messengers-indicators--define (name title description kind &optional stacked)
+  "Define messenger indicator NAME with TITLE, DESCRIPTION and result KIND.
 With STACKED, expose the Top N parameter.  KIND `hours' omits the
 category parameter because stored chains combine message directions
 and cannot allocate duration to individual message categories."
   `(deterred-indicator-define ,name
-     :title ,title :group "Messengers"
+     :title ,title :description ,description :group "Messengers"
      ,@(pcase kind
          ('count '(:daily deterred-messengers-indicators--daily-count))
          ('sent '(:daily deterred-messengers-indicators--daily-sent))
+         ('contacts '(:daily deterred-messengers-indicators--daily-contacts))
          ('received '(:daily deterred-messengers-indicators--daily-received))
          ('hours '(:daily deterred-messengers-indicators--daily-hours)))
      :params
@@ -166,15 +186,60 @@ and cannot allocate duration to individual message categories."
                 ',kind start-date end-date messengers-services messengers-chats messengers-types
                 messengers-categories ,(when stacked 'messengers-top)))))
 
-(deterred-messengers-indicators--define messengers-count "Messages" count)
-(deterred-messengers-indicators--define messengers-sent "Sent messages" sent)
-(deterred-messengers-indicators--define messengers-daily-sent "Average daily sent messages" daily-sent)
-(deterred-messengers-indicators--define messengers-received "Received messages" received)
-(deterred-messengers-indicators--define messengers-directions "Messages by direction" direction t)
-(deterred-messengers-indicators--define messengers-categories "Messages by category" category t)
-(deterred-messengers-indicators--define messengers-services "Messages by messenger" messenger t)
-(deterred-messengers-indicators--define messengers-hours "Estimated conversation time (hours)" hours)
-(deterred-messengers-indicators--define messengers-profile "Sent messages per interval" profile)
+(deterred-messengers-indicators--define messengers-count "Messages"
+  "Counts all stored messages matching the filters, including messages
+with unknown direction. Daily counts them by local date and gives zero
+for days without matches."
+  count)
+(deterred-messengers-indicators--define messengers-sent "Sent messages"
+  "Counts messages sent by the configured user over the range or per local
+day. An unset user ID makes the count unknown. With an ID, days without
+matches count as zero."
+  sent)
+(deterred-messengers-indicators--define messengers-active-contacts "Active contacts"
+  "Counts distinct people you messaged in personal chats, excluding
+yourself and unknown recipients. Each shared recipient ID counts once
+across chats and services in Normal and once per local day in Daily. An
+unset user ID makes the count unknown."
+  contacts)
+(deterred-messengers-indicators--define messengers-daily-sent "Average daily sent messages"
+  "Divides your sent message count by all calendar days in the range,
+including inactive days. Missing dates are inferred from the first and
+last matching messages. The rate is unknown without a configured user
+ID or a determinable range."
+  daily-sent)
+(deterred-messengers-indicators--define messengers-received "Received messages"
+  "Counts messages from other identified senders, including group
+messages, over the range or per local day. An unset user ID makes the
+count unknown. With an ID, days without matches count as zero."
+  received)
+(deterred-messengers-indicators--define messengers-directions "Messages by direction"
+  "Counts sent and received messages by comparing each sender with the
+configured user ID. Messages with a missing sender or no configured
+user ID count as Unknown. Directions below the top N are grouped as
+Other."
+  direction t)
+(deterred-messengers-indicators--define messengers-categories "Messages by category"
+  "Counts messages by their stored message category. Missing or empty
+categories count as Uncategorized. Categories below the top N are
+grouped as Other."
+  category t)
+(deterred-messengers-indicators--define messengers-services "Messages by messenger"
+  "Counts messages by their original service, even in merged chats.
+Missing service names count as Unknown. Services below the top N are
+grouped as Other."
+  messenger t)
+(deterred-messengers-indicators--define messengers-hours "Estimated conversation time (hours)"
+  "Estimates hours from conversation chains you participated in, inferred
+from gaps between messages (five minutes at most by default). Only time
+in range counts, split at local midnight in Daily. A service filter
+includes a chain if any message in it matches."
+  hours)
+(deterred-messengers-indicators--define messengers-profile "Sent messages per interval"
+  "Totals your sent messages by local time of day across the selected
+dates. Empty intervals count as zero. The profile is unknown without a
+configured user ID."
+  profile)
 
 (provide 'deterred-messengers-indicators)
 ;;; deterred-messengers-indicators.el ends here

@@ -70,11 +70,11 @@ as an indicator result plist."
     (maphash (lambda (date count) (push (list date count) days)) counts)
     (deterred-indicator-data--daily-rows days 0 "events")))
 
-(defmacro deterred-social-indicators--define (name title kind &optional stacked)
-  "Define social indicator NAME with TITLE and result KIND.
+(defmacro deterred-social-indicators--define (name title description kind &optional stacked)
+  "Define social indicator NAME with TITLE, DESCRIPTION and result KIND.
 With STACKED, expose the Top N parameter."
   `(deterred-indicator-define ,name
-     :title ,title :group "Social Media"
+     :title ,title :description ,description :group "Social Media"
      ,@(when (eq kind 'count) '(:daily deterred-social-indicators--daily-activity))
      :params
      ((deterred-indicator-param-date-range :key start-date :name "Start date" :kind from)
@@ -101,9 +101,22 @@ With STACKED, expose the Top N parameter."
             ',kind start-date end-date social-platforms social-types social-subreddits
             social-chats ,(when stacked 'social-top))))
 
-(deterred-social-indicators--define social-activity "Authored activity" count)
-(deterred-social-indicators--define social-types "Activity by platform and type" types t)
-(deterred-social-indicators--define social-profile "Activity per interval" profile)
+(deterred-social-indicators--define social-activity "Authored activity"
+  "Counts Reddit posts and comments, Mastodon posts excluding replies,
+Twitter and VK posts, and your Discord messages in allowlisted chats.
+Daily groups events by local date and gives zero for inactive days."
+  count)
+(deterred-social-indicators--define social-types "Activity by platform and type"
+  "Counts authored events by platform and activity type, separating Reddit
+posts from comments. Excludes Mastodon replies and includes only your
+own Discord messages in allowlisted chats. Types below the top N are
+grouped as Other."
+  types t)
+(deterred-social-indicators--define social-profile "Activity per interval"
+  "Totals authored events by local time of day across selected dates on
+Reddit, Mastodon, Twitter, VK and Discord. Excludes Mastodon replies
+and includes only your own Discord messages in allowlisted chats."
+  profile)
 
 (provide 'deterred-social-indicators)
 ;;; deterred-social-indicators.el ends here
