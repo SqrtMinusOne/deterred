@@ -25,7 +25,7 @@
 
 ;; Noninteractive access to configured sources, registered indicators and
 ;; stored messages.  Load `deterred' for all built-in indicators.  Except
-;; for the plain-text summary, results can be passed to `json-serialize'.
+;; for the Markdown summary, results can be passed to `json-serialize'.
 
 ;;; Code:
 (require 'cl-lib)
@@ -128,8 +128,37 @@ Org Journal indicators are always excluded."
              (let ((deterred-sources ,sources))
                ,@body)))))))
 
+(defun deterred-api--summary-heading-level ()
+  "Return the Markdown heading level at the start of this summary line."
+  ;; Some renderers mark subheadings with a face alone, e.g. the
+  ;; report names above hledger's account sections.
+  (pcase (get-text-property (point) 'face)
+    ('deterred-faces-section-heading-3 3)
+    ('deterred-faces-section-heading-4 4)
+    (_ (when-let ((section (magit-section-at)))
+         (when (and (oref section content) (= (point) (oref section start)))
+           ;; The invisible root is not part of the outline.
+           (min 6 (1- (length (magit-section-ident section)))))))))
+
+(defun deterred-api--summary-markdown ()
+  "Add Markdown headings to the rendered summary and return it without properties."
+  ;; Walk backwards so inserting prefixes never shifts an unvisited heading.
+  (goto-char (point-max))
+  (while (not (bobp))
+    (forward-line -1)
+    (when-let ((level (deterred-api--summary-heading-level)))
+      (save-excursion
+        (unless (or (bobp) (save-excursion (forward-line -1) (eolp)))
+          (insert "\n"))
+        (insert (make-string level ?#) " ")
+        (forward-line 1)
+        (unless (eolp) (insert "\n")))))
+  (string-trim (buffer-substring-no-properties (point-min) (point-max))))
+
 (defun deterred-api-summary (start-date end-date &optional sources)
-  "Return the expanded dispatcher summary as plain text.
+  "Return the expanded dispatcher summary as a string with Markdown headings.
+The date range uses #, each source and its short summary use ##, and
+nested sections use deeper headings.
 START-DATE and END-DATE are inclusive local YYYY-MM-DD dates.
 SOURCES is a list or vector of class names such as \"deterred-mpd\".
 Omit it for all configured sources except Org Journal."
@@ -143,7 +172,7 @@ Omit it for all configured sources except Org Journal."
         (magit-insert-section (deterred-info)
           (deterred-dispatcher--render-range
            start end (deterred-dispatcher--range-data start end)))
-        (string-trim (buffer-substring-no-properties (point-min) (point-max)))))))
+        (deterred-api--summary-markdown)))))
 
 ;;; Indicators
 
